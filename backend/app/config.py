@@ -11,6 +11,11 @@ class Settings(BaseSettings):
     jwt_algorithm: str = "HS256"
     jwt_expire_minutes: int = 60 * 24
     cors_origins: list[str] = ["http://localhost:5173"]
+    # Optional regex for allowed origins, e.g. r"https://leadfinder-frontend.*\.onrender\.com"
+    # -- covers Render's habit of appending a random suffix to a service's
+    # hostname when the plain name is already taken, which makes hardcoding
+    # the exact frontend origin in cors_origins fragile in production.
+    cors_origin_regex: str | None = None
     tavily_api_key: str | None = None
     google_places_api_key: str | None = None
     resend_api_key: str | None = None
