@@ -1,6 +1,6 @@
 import uuid
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, status
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -24,6 +24,7 @@ router = APIRouter(tags=["missions"])
 @router.post("/missions", response_model=MissionCreateResponse, status_code=status.HTTP_201_CREATED)
 async def create_mission(
     payload: MissionCreate,
+    background_tasks: BackgroundTasks,
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
@@ -45,7 +46,7 @@ async def create_mission(
     await db.refresh(mission)
     await db.refresh(run)
 
-    run_mission.delay(str(run.id))
+    background_tasks.add_task(run_mission, str(run.id))
 
     return MissionCreateResponse(mission=MissionOut.model_validate(mission), mission_run_id=run.id)
 
@@ -53,6 +54,7 @@ async def create_mission(
 @router.post("/missions/{mission_id}/runs", response_model=MissionCreateResponse, status_code=status.HTTP_201_CREATED)
 async def rerun_mission(
     mission_id: uuid.UUID,
+    background_tasks: BackgroundTasks,
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
@@ -65,7 +67,7 @@ async def rerun_mission(
     await db.commit()
     await db.refresh(run)
 
-    run_mission.delay(str(run.id))
+    background_tasks.add_task(run_mission, str(run.id))
 
     return MissionCreateResponse(mission=MissionOut.model_validate(mission), mission_run_id=run.id)
 

@@ -6,7 +6,7 @@ result set while different missions genuinely vary. These implement the
 `Agent`/`DiscoverySource` protocol shapes from app/agents/base.py and
 app/discovery/base.py -- swapping in real Claude/Places/Yelp/Tavily
 calls later means writing new classes against the same interfaces, not
-touching the Celery task or routers.
+touching the mission-run background task or routers.
 """
 import math
 import random

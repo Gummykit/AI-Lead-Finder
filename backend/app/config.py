@@ -7,7 +7,6 @@ class Settings(BaseSettings):
 
     database_url: str = "postgresql+asyncpg://leadfinder:leadfinder@postgres:5432/leadfinder"
     sync_database_url: str = "postgresql+psycopg2://leadfinder:leadfinder@postgres:5432/leadfinder"
-    redis_url: str = "redis://redis:6379/0"
     jwt_secret: str = "dev-secret-change-me"
     jwt_algorithm: str = "HS256"
     jwt_expire_minutes: int = 60 * 24

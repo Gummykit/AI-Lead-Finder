@@ -15,27 +15,14 @@ services:
       timeout: 5s
       retries: 10
 
-  redis:
-    image: redis:7-alpine
-    ports:
-      - "6379:6379"
-    healthcheck:
-      test: ["CMD", "redis-cli", "ping"]
-      interval: 5s
-      timeout: 5s
-      retries: 10
-
   backend:
     build: ./backend
     depends_on:
       postgres:
         condition: service_healthy
-      redis:
-        condition: service_healthy
     environment:
       DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-leadfinder}:${POSTGRES_PASSWORD:-leadfinder}@postgres:5432/${POSTGRES_DB:-leadfinder}
       SYNC_DATABASE_URL: postgresql+psycopg2://${POSTGRES_USER:-leadfinder}:${POSTGRES_PASSWORD:-leadfinder}@postgres:5432/${POSTGRES_DB:-leadfinder}
-      REDIS_URL: redis://redis:6379/0
       JWT_SECRET: ${JWT_SECRET:-dev-secret-change-me}
       CORS_ORIGINS: '["http://localhost:5173"]'
       TAVILY_API_KEY: ${TAVILY_API_KEY:-}
@@ -45,26 +32,6 @@ services:
     ports:
       - "8000:8000"
     command: ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000"]
-
-  celery-worker:
-    build: ./backend
-    depends_on:
-      postgres:
-        condition: service_healthy
-      redis:
-        condition: service_healthy
-      backend:
-        condition: service_started
-    environment:
-      DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-leadfinder}:${POSTGRES_PASSWORD:-leadfinder}@postgres:5432/${POSTGRES_DB:-leadfinder}
-      SYNC_DATABASE_URL: postgresql+psycopg2://${POSTGRES_USER:-leadfinder}:${POSTGRES_PASSWORD:-leadfinder}@postgres:5432/${POSTGRES_DB:-leadfinder}
-      REDIS_URL: redis://redis:6379/0
-      JWT_SECRET: ${JWT_SECRET:-dev-secret-change-me}
-      TAVILY_API_KEY: ${TAVILY_API_KEY:-}
-      GOOGLE_PLACES_API_KEY: ${GOOGLE_PLACES_API_KEY:-}
-      RESEND_API_KEY: ${RESEND_API_KEY:-}
-      RESEND_FROM_ADDRESS: ${RESEND_FROM_ADDRESS:-onboarding@resend.dev}
-    command: ["celery", "-A", "app.celery_app", "worker", "--loglevel=info"]
 
   frontend:
     build: ./frontend

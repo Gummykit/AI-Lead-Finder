@@ -15,7 +15,7 @@ class Base(DeclarativeBase):
 async_engine = create_async_engine(settings.database_url, echo=False)
 AsyncSessionLocal = async_sessionmaker(async_engine, expire_on_commit=False)
 
-# Sync engine/session for Alembic and Celery tasks.
+# Sync engine/session for Alembic and the mission-run background task.
 sync_engine = create_engine(settings.sync_database_url, echo=False)
 SyncSessionLocal = sessionmaker(sync_engine, expire_on_commit=False)
 

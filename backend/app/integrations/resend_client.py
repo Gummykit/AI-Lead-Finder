@@ -3,7 +3,7 @@
 Sends a single email via Resend's REST API. Mirrors the request/response
 shape and error-propagation style of app/discovery/tavily_source.py and
 app/discovery/google_places_source.py, adapted to an async caller (this is
-invoked directly from an async FastAPI route, not a sync Celery task).
+invoked directly from an async FastAPI route, not the sync mission-run background task).
 
 Resend's real API: POST https://api.resend.com/emails, Bearer auth,
 JSON body {from, to, subject, text}, returns {"id": "<message-id>"} on

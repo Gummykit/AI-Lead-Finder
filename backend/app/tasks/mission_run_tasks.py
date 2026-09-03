@@ -4,7 +4,6 @@ import uuid
 
 from sqlalchemy import select
 
-from app.celery_app import celery_app
 from app.config import settings
 from app.db import get_sync_db
 from app.discovery.geocode_live import geocode_live
@@ -51,7 +50,6 @@ def _real_source_for(mission: Mission, center: tuple[float, float]):
     return None
 
 
-@celery_app.task(name="run_mission")
 def run_mission(mission_run_id: str) -> None:
     db = get_sync_db()
     try:
