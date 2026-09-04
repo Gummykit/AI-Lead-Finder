@@ -5,7 +5,29 @@ import { api } from "../api/client";
 import type { PipelineBoard } from "../api/types";
 import { BulkSendModal } from "../components/BulkSendModal";
 import { TopNav } from "../components/TopNav";
+import { downloadCsv, toCsv } from "../lib/csv";
 import { scoreColor, scoreSoftColor } from "../lib/scoring";
+
+function exportPipelineCsv(board: PipelineBoard) {
+  const headers = ["Organization", "Stage", "Category", "Distance (mi)", "Score", "Website", "Email", "Phone", "Last Activity"];
+  const rows: (string | number | null)[][] = [];
+  for (const col of board.columns) {
+    for (const card of col.cards) {
+      rows.push([
+        card.org_name,
+        col.label,
+        card.category,
+        card.distance_miles,
+        card.score,
+        card.website,
+        card.email,
+        card.phone,
+        card.last_activity,
+      ]);
+    }
+  }
+  downloadCsv("pipeline-leads.csv", toCsv(headers, rows));
+}
 
 // Disabled for now: Resend is still pinned to the shared test address
 // (onboarding@resend.dev), which only delivers to the account owner's own
@@ -57,26 +79,50 @@ export function CrmPipeline() {
             {isLoading ? "Loading…" : `${totalCards} leads across the acquisition funnel`}
           </div>
         </div>
-        {BULK_SEND_ENABLED && (
+        <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
           <button
-            onClick={() => setBulkSendOpen(true)}
+            onClick={() => board && exportPipelineCsv(board)}
             disabled={totalCards === 0}
             style={{
-              padding: "10px 18px",
-              border: "none",
+              padding: "10px 16px",
+              border: "1px solid var(--border-strong)",
               borderRadius: 9,
-              background: "var(--accent)",
-              color: "white",
-              fontSize: 13.5,
+              background: "var(--surface)",
+              fontSize: 13,
               fontWeight: 700,
+              color: totalCards === 0 ? "var(--text-faint)" : "var(--text-soft)",
               cursor: totalCards === 0 ? "not-allowed" : "pointer",
-              opacity: totalCards === 0 ? 0.5 : 1,
-              boxShadow: "var(--shadow-sm)",
+              display: "flex",
+              alignItems: "center",
+              gap: 6,
             }}
           >
-            Send Bulk Emails
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none">
+              <path d="M12 3v13m0 0l-4-4m4 4l4-4M4 20h16" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
+            </svg>
+            Export CSV
           </button>
-        )}
+          {BULK_SEND_ENABLED && (
+            <button
+              onClick={() => setBulkSendOpen(true)}
+              disabled={totalCards === 0}
+              style={{
+                padding: "10px 18px",
+                border: "none",
+                borderRadius: 9,
+                background: "var(--accent)",
+                color: "white",
+                fontSize: 13.5,
+                fontWeight: 700,
+                cursor: totalCards === 0 ? "not-allowed" : "pointer",
+                opacity: totalCards === 0 ? 0.5 : 1,
+                boxShadow: "var(--shadow-sm)",
+              }}
+            >
+              Send Bulk Emails
+            </button>
+          )}
+        </div>
       </div>
 
       <div style={{ flex: 1, display: "flex", gap: 14, padding: "0 28px 28px 28px", overflowX: "auto" }}>

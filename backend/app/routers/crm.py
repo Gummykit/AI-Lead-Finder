@@ -145,6 +145,10 @@ async def get_pipeline(
                 score=float(score.total_score) if score else None,
                 owner_initials=initials,
                 last_activity=state.updated_at,
+                website=lead.website,
+                email=lead.business_email,
+                phone=lead.business_phone,
+                distance_miles=float(lead.distance_miles) if lead.distance_miles is not None else None,
             )
         )
 

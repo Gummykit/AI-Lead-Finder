@@ -6,7 +6,43 @@ import type { LeadSummary, Mission } from "../api/types";
 import { StarRating } from "../components/StarRating";
 import { TopNav } from "../components/TopNav";
 import { isTerminalStatus, useMissionRun } from "../hooks/useMissionRun";
+import { downloadCsv, toCsv } from "../lib/csv";
 import { actionFor, scoreColor } from "../lib/scoring";
+
+function exportLeadsCsv(leads: LeadSummary[], missionLabel: string) {
+  const headers = [
+    "Organization",
+    "Type",
+    "Category",
+    "Description",
+    "Distance (mi)",
+    "Score",
+    "Recommended Action",
+    "Website",
+    "Email",
+    "Phone",
+    "Rating",
+    "Rating Count",
+    "Sources",
+  ];
+  const rows = leads.map((lead) => [
+    lead.org_name,
+    lead.org_type,
+    lead.category,
+    lead.description,
+    lead.distance_miles,
+    lead.score,
+    lead.recommended_action,
+    lead.contact.website,
+    lead.contact.email,
+    lead.contact.phone,
+    lead.rating,
+    lead.rating_count,
+    lead.sources.join("; "),
+  ]);
+  const safeName = missionLabel.replace(/[^a-z0-9]+/gi, "-").replace(/^-+|-+$/g, "").toLowerCase() || "leads";
+  downloadCsv(`${safeName}-leads.csv`, toCsv(headers, rows));
+}
 
 const STAGE_LABELS: Record<string, string> = {
   pending: "Queued",
@@ -164,28 +200,58 @@ export function ResultsDashboard() {
 
       {!isProcessing && !isFailed && run && (
         <>
-          <div style={{ padding: "18px 28px 0 28px", display: "flex", alignItems: "center", gap: 8 }}>
-            {filterChips.map((f) => {
-              const active = activeFilters.has(f.key);
-              return (
-                <div
-                  key={f.key}
-                  onClick={() => toggleFilter(f.key)}
-                  style={{
-                    padding: "7px 13px",
-                    borderRadius: 20,
-                    fontSize: 12.5,
-                    fontWeight: 600,
-                    cursor: "pointer",
-                    background: active ? "var(--accent-soft)" : "var(--surface)",
-                    color: active ? "var(--accent-strong)" : "var(--text-soft)",
-                    border: active ? "1px solid transparent" : "1px solid var(--border-strong)",
-                  }}
-                >
-                  {f.label}
-                </div>
-              );
-            })}
+          <div style={{ padding: "18px 28px 0 28px", display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
+            <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+              {filterChips.map((f) => {
+                const active = activeFilters.has(f.key);
+                return (
+                  <div
+                    key={f.key}
+                    onClick={() => toggleFilter(f.key)}
+                    style={{
+                      padding: "7px 13px",
+                      borderRadius: 20,
+                      fontSize: 12.5,
+                      fontWeight: 600,
+                      cursor: "pointer",
+                      background: active ? "var(--accent-soft)" : "var(--surface)",
+                      color: active ? "var(--accent-strong)" : "var(--text-soft)",
+                      border: active ? "1px solid transparent" : "1px solid var(--border-strong)",
+                    }}
+                  >
+                    {f.label}
+                  </div>
+                );
+              })}
+            </div>
+            <button
+              onClick={() =>
+                exportLeadsCsv(
+                  filteredLeads,
+                  mission?.name || `${mission?.lead_type ?? "leads"}-${mission?.location_text ?? ""}`
+                )
+              }
+              disabled={filteredLeads.length === 0}
+              style={{
+                padding: "8px 14px",
+                border: "1px solid var(--border-strong)",
+                borderRadius: 8,
+                background: "var(--surface)",
+                fontSize: 12.5,
+                fontWeight: 700,
+                color: filteredLeads.length === 0 ? "var(--text-faint)" : "var(--text-soft)",
+                cursor: filteredLeads.length === 0 ? "not-allowed" : "pointer",
+                display: "flex",
+                alignItems: "center",
+                gap: 6,
+                whiteSpace: "nowrap",
+              }}
+            >
+              <svg width="13" height="13" viewBox="0 0 24 24" fill="none">
+                <path d="M12 3v13m0 0l-4-4m4 4l4-4M4 20h16" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
+              </svg>
+              Export CSV
+            </button>
           </div>
 
           <div style={{ padding: "14px 28px 28px 28px" }}>

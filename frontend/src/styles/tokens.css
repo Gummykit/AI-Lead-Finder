@@ -1,18 +1,24 @@
 @import url("https://fonts.googleapis.com/css2?family=Manrope:wght@500;600;700;800&family=IBM+Plex+Mono:wght@500;600&display=swap");
 
 :root {
-  --bg: oklch(0.985 0.003 95);
+  /* Cool-gray neutrals + gradient background, matched from Ssaye's
+     actual app-page treatment (.portfolio-page/.admin-page/etc. on
+     ssaye.club use `linear-gradient(135deg, #f5f7fa, #e8ecf1)`). */
+  --bg: oklch(0.975 0.005 258);
+  --bg-gradient: linear-gradient(135deg, oklch(0.975 0.005 258), oklch(0.941 0.008 254));
   --surface: oklch(1 0 0);
-  --surface-sunken: oklch(0.97 0.004 95);
-  --border: oklch(0.9 0.005 95);
-  --border-strong: oklch(0.82 0.006 95);
-  --text: oklch(0.22 0.01 95);
-  --text-soft: oklch(0.45 0.012 95);
-  --text-faint: oklch(0.52 0.012 95);
-  --accent: oklch(0.47 0.135 255);
-  --accent-soft: oklch(0.94 0.03 255);
-  --accent-strong: oklch(0.38 0.14 255);
-  --accent-border: oklch(0.85 0.05 255);
+  --surface-sunken: oklch(0.97 0.006 258);
+  --border: oklch(0.9 0.007 258);
+  --border-strong: oklch(0.82 0.008 258);
+  --text: oklch(0.22 0.01 258);
+  --text-soft: oklch(0.45 0.012 258);
+  --text-faint: oklch(0.52 0.012 258);
+  /* Bluish-purple accent, matched from Ssaye's brand gradient
+     (#667eea -> #764ba2, used across ssaye.club's nav/CTA/links). */
+  --accent: oklch(0.55 0.164 271.5);
+  --accent-soft: oklch(0.94 0.036 271.5);
+  --accent-strong: oklch(0.42 0.156 288);
+  --accent-border: oklch(0.85 0.057 271.5);
   --good: oklch(0.55 0.14 155);
   --good-soft: oklch(0.94 0.05 155);
   --warn: oklch(0.72 0.15 75);
@@ -35,6 +41,8 @@ body {
   margin: 0;
   font-family: "Manrope", system-ui, sans-serif;
   background: var(--bg);
+  background: var(--bg-gradient);
+  background-attachment: fixed;
   color: var(--text);
 }
 

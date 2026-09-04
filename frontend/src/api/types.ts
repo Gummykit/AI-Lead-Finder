@@ -181,6 +181,10 @@ export interface PipelineCard {
   score: number | null;
   owner_initials: string | null;
   last_activity: string;
+  website: string | null;
+  email: string | null;
+  phone: string | null;
+  distance_miles: number | null;
 }
 
 export interface PipelineColumn {

@@ -50,6 +50,10 @@ class PipelineCard(BaseModel):
     score: float | None
     owner_initials: str | None
     last_activity: datetime
+    website: str | None
+    email: str | None
+    phone: str | None
+    distance_miles: float | None
 
 
 class PipelineColumn(BaseModel):
