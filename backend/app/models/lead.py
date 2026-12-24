@@ -39,6 +39,9 @@ class Lead(Base):
     qualification_status: Mapped[str] = mapped_column(String, nullable=False, server_default="pending")
     disqualify_reason: Mapped[str | None] = mapped_column(Text)
     is_duplicate: Mapped[bool] = mapped_column(server_default=false())
+    # True for leads produced by the mock generator (demo data). These are
+    # not real organizations and must never be contacted.
+    is_mock: Mapped[bool] = mapped_column(server_default=false())
     discovered_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     last_updated: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 

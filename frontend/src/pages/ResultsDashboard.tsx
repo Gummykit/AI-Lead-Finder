@@ -60,6 +60,7 @@ export function ResultsDashboard() {
   const { missionRunId } = useParams<{ missionRunId: string }>();
   const navigate = useNavigate();
   const [activeFilters, setActiveFilters] = useState<Set<FilterKey>>(new Set(["min65"]));
+  const [searchQuery, setSearchQuery] = useState("");
 
   const { data: run } = useMissionRun(missionRunId);
 
@@ -86,13 +87,18 @@ export function ResultsDashboard() {
 
   const filteredLeads = useMemo(() => {
     if (!leads) return [];
+    const query = searchQuery.trim().toLowerCase();
     return leads.filter((lead) => {
       if (activeFilters.has("min65") && (lead.score ?? 0) < 65) return false;
       if (activeFilters.has("hasContact") && !lead.contact.email && !lead.contact.phone) return false;
       if (activeFilters.has("highPriority") && (lead.score ?? 0) < 90) return false;
+      if (query) {
+        const haystack = `${lead.org_name} ${lead.category ?? ""} ${lead.description ?? ""}`.toLowerCase();
+        if (!haystack.includes(query)) return false;
+      }
       return true;
     });
-  }, [leads, activeFilters]);
+  }, [leads, activeFilters, searchQuery]);
 
   const isProcessing = run && !isTerminalStatus(run.status);
   const isFailed = run?.status === "failed";
@@ -111,12 +117,12 @@ export function ResultsDashboard() {
     <div style={{ minHeight: "100vh", display: "flex", flexDirection: "column" }}>
       <TopNav active="discover" />
 
-      <div style={{ padding: "22px 28px 0 28px" }}>
-        <div style={{ display: "flex", alignItems: "flex-start", justifyContent: "space-between" }}>
+      <div className="page pad" style={{ padding: "22px 28px 0 28px" }}>
+        <div className="wrap-sm" style={{ display: "flex", alignItems: "flex-start", justifyContent: "space-between", gap: 12 }}>
           <div>
-            <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 6 }}>
+            <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 6, flexWrap: "wrap" }}>
               <h1 style={{ fontSize: 21, fontWeight: 800, letterSpacing: "-0.015em", margin: 0 }}>
-                {mission ? mission.name || `${mission.lead_type}s near ${mission.location_text}` : "Loading mission…"}
+                {mission ? mission.name || `${mission.lead_type[0].toUpperCase()}${mission.lead_type.slice(1)}s near ${mission.location_text}` : "Loading mission…"}
               </h1>
               {run && (
                 <div
@@ -125,8 +131,9 @@ export function ResultsDashboard() {
                     borderRadius: 20,
                     fontSize: 11,
                     fontWeight: 700,
-                    background: isFailed ? "var(--warn-soft)" : isProcessing ? "var(--accent-soft)" : "var(--good-soft)",
-                    color: isFailed ? "var(--warn)" : isProcessing ? "var(--accent)" : "var(--good)",
+                    letterSpacing: "0.03em",
+                    background: isFailed ? "var(--danger-soft)" : isProcessing ? "var(--accent-soft)" : "var(--good-soft)",
+                    color: isFailed ? "var(--danger)" : isProcessing ? "var(--accent)" : "var(--good)",
                   }}
                 >
                   {isFailed ? "FAILED" : isProcessing ? "PROCESSING" : "COMPLETE"}
@@ -134,15 +141,17 @@ export function ResultsDashboard() {
               )}
             </div>
             {mission && (
-              <div style={{ fontSize: 13, color: "var(--text-faint)" }}>
+              <div style={{ fontSize: 13, color: "var(--text-faint)", lineHeight: 1.5, maxWidth: 760 }}>
                 {mission.radius_miles} mi radius &middot; &ldquo;{mission.objective_text}&rdquo;
-                {run?.stats.sources_used ? ` · ${run.stats.sources_used.length} sources` : ""}
+                {run?.stats.sources_used ? ` · ${run.stats.sources_used.length} ${run.stats.sources_used.length === 1 ? "source" : "sources"}` : ""}
               </div>
             )}
           </div>
           <button
             onClick={() => navigate("/")}
             style={{
+              flexShrink: 0,
+              whiteSpace: "nowrap",
               padding: "9px 16px",
               border: "1px solid var(--border-strong)",
               borderRadius: 8,
@@ -157,7 +166,7 @@ export function ResultsDashboard() {
           </button>
         </div>
 
-        <div style={{ display: "grid", gridTemplateColumns: "repeat(4, 1fr)", gap: 12, marginTop: 18 }}>
+        <div className="stats-grid" style={{ display: "grid", gridTemplateColumns: "repeat(4, 1fr)", gap: 12, marginTop: 18 }}>
           <StatCard value={run?.stats.raw_results ?? "—"} label="Discovered" />
           <StatCard value={run?.stats.after_dedup ?? "—"} label="Qualified · after dedup" />
           <StatCard value={highPriorityCount} label="High priority · 90+" color="var(--good)" />
@@ -166,8 +175,10 @@ export function ResultsDashboard() {
       </div>
 
       {isFailed && (
-        <div style={{ margin: "24px 28px 0 28px", padding: 16, background: "var(--warn-soft)", borderRadius: 10, fontSize: 13.5, color: "var(--text)" }}>
+        <div className="page pad" style={{ padding: "24px 28px 0 28px" }}>
+        <div role="alert" style={{ padding: 16, background: "var(--danger-soft)", border: "1px solid var(--danger-border)", borderRadius: 10, fontSize: 13.5, color: "var(--text)" }}>
           This mission failed to complete{run.error_message ? `: ${run.error_message}` : "."} Try starting a new mission.
+        </div>
         </div>
       )}
 
@@ -193,20 +204,70 @@ export function ResultsDashboard() {
               animation: "spin 0.8s linear infinite",
             }}
           />
-          <style>{"@keyframes spin { to { transform: rotate(360deg); } }"}</style>
           <div style={{ fontSize: 14, fontWeight: 600 }}>{STAGE_LABELS[run.status] ?? "Working…"}</div>
         </div>
       )}
 
       {!isProcessing && !isFailed && run && (
         <>
-          <div style={{ padding: "18px 28px 0 28px", display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
-            <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+          <div className="page pad" style={{ padding: "18px 28px 0 28px" }}>
+            <div style={{ position: "relative", maxWidth: 420 }}>
+              <svg
+                style={{ position: "absolute", left: 12, top: "50%", transform: "translateY(-50%)" }}
+                width="15"
+                height="15"
+                viewBox="0 0 24 24"
+                fill="none"
+              >
+                <circle cx="11" cy="11" r="7" stroke="var(--text-faint)" strokeWidth="1.8" />
+                <path d="M21 21l-4.3-4.3" stroke="var(--text-faint)" strokeWidth="1.8" strokeLinecap="round" />
+              </svg>
+              <input
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                placeholder="Search by name, category, or description…"
+                style={{
+                  width: "100%",
+                  padding: "9px 12px 9px 36px",
+                  border: "1px solid var(--border-strong)",
+                  borderRadius: 8,
+                  fontSize: 13,
+                  fontFamily: "inherit",
+                  color: "var(--text)",
+                  background: "var(--surface)",
+                }}
+              />
+              {searchQuery && (
+                <div
+                  onClick={() => setSearchQuery("")}
+                  style={{
+                    position: "absolute",
+                    right: 10,
+                    top: "50%",
+                    transform: "translateY(-50%)",
+                    cursor: "pointer",
+                    display: "flex",
+                    padding: 4,
+                  }}
+                >
+                  <svg width="13" height="13" viewBox="0 0 24 24" fill="none">
+                    <path d="M6 6l12 12M18 6L6 18" stroke="var(--text-faint)" strokeWidth="2" strokeLinecap="round" />
+                  </svg>
+                </div>
+              )}
+            </div>
+          </div>
+
+          <div className="page pad wrap-sm" style={{ padding: "12px 28px 0 28px", display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
+            <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
               {filterChips.map((f) => {
                 const active = activeFilters.has(f.key);
                 return (
-                  <div
+                  <button
+                    type="button"
                     key={f.key}
+                    aria-pressed={active}
+                    className={active ? undefined : "chip"}
                     onClick={() => toggleFilter(f.key)}
                     style={{
                       padding: "7px 13px",
@@ -220,7 +281,7 @@ export function ResultsDashboard() {
                     }}
                   >
                     {f.label}
-                  </div>
+                  </button>
                 );
               })}
             </div>
@@ -254,11 +315,13 @@ export function ResultsDashboard() {
             </button>
           </div>
 
-          <div style={{ padding: "14px 28px 28px 28px" }}>
-            <div style={{ background: "var(--surface)", border: "1px solid var(--border)", borderRadius: 12, overflow: "hidden", boxShadow: "var(--shadow-sm)" }}>
+          <div className="page pad" style={{ padding: "14px 28px 40px 28px" }}>
+            <div className="table-scroll" style={{ background: "var(--surface)", border: "1px solid var(--border)", borderRadius: 12, boxShadow: "var(--shadow-sm)" }}>
+            <div className="table-inner">
               <div style={headerRowStyle}>
                 <div style={headerCellStyle}>Organization</div>
                 <div style={headerCellStyle}>Category</div>
+                <div style={headerCellStyle}>Contact</div>
                 <div style={headerCellStyle}>Distance</div>
                 <div style={headerCellStyle}>Score</div>
                 <div style={headerCellStyle}>Action</div>
@@ -266,16 +329,19 @@ export function ResultsDashboard() {
 
               {filteredLeads.length === 0 ? (
                 <div style={{ padding: 32, textAlign: "center", fontSize: 13.5, color: "var(--text-faint)" }}>
-                  No leads match the current filters.
+                  {searchQuery
+                    ? `No leads match "${searchQuery}".`
+                    : "No leads match the current filters."}
                 </div>
               ) : (
                 filteredLeads.map((lead) => (
                   <div
                     key={lead.id}
                     onClick={() => navigate(`/leads/${lead.id}`)}
+                    className="row-link clickable"
                     style={rowStyle}
                   >
-                    <div>
+                    <div style={{ minWidth: 0 }}>
                       <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
                         <div style={{ fontSize: 14, fontWeight: 700, color: "var(--text)" }}>{lead.org_name}</div>
                         <StarRating rating={lead.rating} count={lead.rating_count} />
@@ -285,6 +351,25 @@ export function ResultsDashboard() {
                       </div>
                     </div>
                     <div style={{ fontSize: 13, color: "var(--text-soft)" }}>{lead.category}</div>
+                    <div
+                      style={{
+                        fontSize: 12.5,
+                        fontWeight: 600,
+                        color: lead.contact.email || lead.contact.website ? "var(--accent)" : "var(--text-faint)",
+                        overflow: "hidden",
+                        textOverflow: "ellipsis",
+                        whiteSpace: "nowrap",
+                      }}
+                      title={
+                        lead.contact.email
+                          ? lead.contact.email
+                          : lead.contact.website
+                          ? `${lead.contact.website} (no email on file — website shown instead)`
+                          : undefined
+                      }
+                    >
+                      {lead.contact.email ?? (lead.contact.website ? prettyUrl(lead.contact.website) : "—")}
+                    </div>
                     <div className="mono" style={{ fontSize: 13, color: "var(--text-soft)" }}>
                       {lead.distance_miles != null ? `${lead.distance_miles} mi` : "—"}
                     </div>
@@ -302,9 +387,10 @@ export function ResultsDashboard() {
                           borderRadius: 6,
                           fontSize: 12,
                           fontWeight: 700,
-                          background: "var(--surface-sunken)",
-                          color: "var(--text-soft)",
-                          border: "1px solid var(--border)",
+                          whiteSpace: "nowrap",
+                          background: lead.crm_status ? "var(--good-soft)" : "var(--surface-sunken)",
+                          color: lead.crm_status ? "var(--good)" : "var(--text-soft)",
+                          border: lead.crm_status ? "1px solid transparent" : "1px solid var(--border)",
                         }}
                       >
                         {lead.crm_status ? "In pipeline" : actionFor(lead.score)}
@@ -314,6 +400,7 @@ export function ResultsDashboard() {
                 ))
               )}
             </div>
+            </div>
           </div>
         </>
       )}
@@ -321,20 +408,25 @@ export function ResultsDashboard() {
   );
 }
 
+/** A web address without its scheme, "www." or trailing slash. */
+function prettyUrl(url: string): string {
+  return url.replace(/^https?:\/\//i, "").replace(/^www\./i, "").replace(/\/$/, "");
+}
+
 function StatCard({ value, label, color }: { value: number | string; label: string; color?: string }) {
   return (
-    <div style={{ padding: "14px 16px", background: "var(--surface)", border: "1px solid var(--border)", borderRadius: 10 }}>
-      <div className="mono" style={{ fontSize: 22, fontWeight: 600, color: color ?? "var(--text)" }}>
+    <div style={{ padding: "14px 16px", background: "var(--surface)", border: "1px solid var(--border)", borderRadius: 12, boxShadow: "var(--shadow-sm)" }}>
+      <div className="mono" style={{ fontSize: 24, fontWeight: 600, color: color ?? "var(--text)", lineHeight: 1.1 }}>
         {value}
       </div>
-      <div style={{ fontSize: 12, color: "var(--text-faint)", marginTop: 2 }}>{label}</div>
+      <div style={{ fontSize: 12, color: "var(--text-faint)", marginTop: 4 }}>{label}</div>
     </div>
   );
 }
 
 const headerRowStyle: React.CSSProperties = {
   display: "grid",
-  gridTemplateColumns: "2.2fr 1fr 0.9fr 0.9fr 1.4fr",
+  gridTemplateColumns: "1.9fr 0.9fr 1.5fr 0.8fr 0.8fr 1.2fr",
   gap: 12,
   padding: "12px 20px",
   background: "var(--surface-sunken)",
@@ -351,7 +443,7 @@ const headerCellStyle: React.CSSProperties = {
 
 const rowStyle: React.CSSProperties = {
   display: "grid",
-  gridTemplateColumns: "2.2fr 1fr 0.9fr 0.9fr 1.4fr",
+  gridTemplateColumns: "1.9fr 0.9fr 1.5fr 0.8fr 0.8fr 1.2fr",
   gap: 12,
   padding: "14px 20px",
   borderBottom: "1px solid var(--border)",

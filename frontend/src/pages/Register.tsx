@@ -1,6 +1,8 @@
+import { useQuery } from "@tanstack/react-query";
 import { useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
-import { ApiError } from "../api/client";
+import { api, ApiError } from "../api/client";
+import type { SignupInfo } from "../api/types";
 import { inputStyle, primaryButtonStyle } from "../components/formStyles";
 import { useAuth } from "../hooks/useAuth";
 
@@ -10,6 +12,15 @@ export function Register() {
   const [displayName, setDisplayName] = useState("");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
+  const [inviteCode, setInviteCode] = useState("");
+
+  const signupInfo = useQuery({
+    queryKey: ["signup-info"],
+    queryFn: () => api.get<SignupInfo>("/auth/signup-info"),
+  });
+  const inviteRequired = signupInfo.data?.invite_required ?? false;
+  // If the check itself failed we can't tell, so offer the field without requiring it.
+  const showInviteCode = inviteRequired || signupInfo.isError;
   const [error, setError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
 
@@ -18,7 +29,7 @@ export function Register() {
     setError(null);
     setSubmitting(true);
     try {
-      await register(email, password, displayName);
+      await register(email, password, displayName, showInviteCode ? inviteCode.trim() : undefined);
       navigate("/");
     } catch (err) {
       setError(err instanceof ApiError ? err.message : "Something went wrong");
@@ -43,16 +54,18 @@ export function Register() {
           maxWidth: 380,
           background: "var(--surface)",
           border: "1px solid var(--border)",
-          borderRadius: 14,
+          borderRadius: 16,
           padding: 32,
-          boxShadow: "var(--shadow-sm)",
+          boxShadow: "var(--shadow-md)",
         }}
       >
         <div style={{ display: "flex", alignItems: "center", gap: 10, marginBottom: 24 }}>
-          <svg width="22" height="22" viewBox="0 0 24 24" fill="none">
-            <circle cx="12" cy="12" r="9" stroke="var(--accent)" strokeWidth="1.8" />
-            <path d="M12 7v5l3.5 2" stroke="var(--accent)" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
-          </svg>
+          <span className="topnav-mark">
+            <svg width="17" height="17" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+              <circle cx="11" cy="11" r="6.5" stroke="white" strokeWidth="2.2" />
+              <path d="M20 20l-4.2-4.2" stroke="white" strokeWidth="2.2" strokeLinecap="round" />
+            </svg>
+          </span>
           <div style={{ fontWeight: 800, fontSize: 15 }}>Opportunity Finder</div>
         </div>
 
@@ -62,16 +75,17 @@ export function Register() {
 
         <form onSubmit={onSubmit} style={{ display: "flex", flexDirection: "column", gap: 14 }}>
           <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
-            <label style={{ fontSize: 12.5, fontWeight: 700, color: "var(--text-soft)" }}>Name</label>
-            <input required value={displayName} onChange={(e) => setDisplayName(e.target.value)} style={inputStyle} />
+            <label htmlFor="register-name" style={{ fontSize: 12.5, fontWeight: 700, color: "var(--text-soft)" }}>Name</label>
+            <input id="register-name" required value={displayName} onChange={(e) => setDisplayName(e.target.value)} style={inputStyle} />
           </div>
           <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
-            <label style={{ fontSize: 12.5, fontWeight: 700, color: "var(--text-soft)" }}>Email</label>
-            <input type="email" required value={email} onChange={(e) => setEmail(e.target.value)} style={inputStyle} />
+            <label htmlFor="register-email" style={{ fontSize: 12.5, fontWeight: 700, color: "var(--text-soft)" }}>Email</label>
+            <input id="register-email" type="email" required value={email} onChange={(e) => setEmail(e.target.value)} style={inputStyle} />
           </div>
           <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
-            <label style={{ fontSize: 12.5, fontWeight: 700, color: "var(--text-soft)" }}>Password</label>
+            <label htmlFor="register-password" style={{ fontSize: 12.5, fontWeight: 700, color: "var(--text-soft)" }}>Password</label>
             <input
+              id="register-password"
               type="password"
               required
               minLength={8}
@@ -80,10 +94,25 @@ export function Register() {
               style={inputStyle}
             />
           </div>
+          {showInviteCode && (
+            <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+              <label htmlFor="register-invite-code" style={{ fontSize: 12.5, fontWeight: 700, color: "var(--text-soft)" }}>
+                Invite code
+              </label>
+              <input
+                id="register-invite-code"
+                required={inviteRequired}
+                autoComplete="off"
+                value={inviteCode}
+                onChange={(e) => setInviteCode(e.target.value)}
+                style={inputStyle}
+              />
+            </div>
+          )}
 
-          {error && <div style={{ fontSize: 13, color: "var(--warn)" }}>{error}</div>}
+          {error && <div role="alert" style={{ fontSize: 13, color: "var(--danger)" }}>{error}</div>}
 
-          <button type="submit" disabled={submitting} style={primaryButtonStyle}>
+          <button type="submit" disabled={submitting} className="btn-primary" style={primaryButtonStyle}>
             {submitting ? "Creating account…" : "Create account"}
           </button>
         </form>

@@ -10,7 +10,7 @@ CrmStatus = Literal[
 ]
 
 # Columns actually rendered on the Pipeline board design.
-BOARD_COLUMNS: list[CrmStatus] = ["saved", "contacted", "responded", "negotiating", "onboarded"]
+BOARD_COLUMNS: list[CrmStatus] = ["saved", "contacted", "responded", "interested", "negotiating", "onboarded"]
 
 
 class CrmUpdate(BaseModel):

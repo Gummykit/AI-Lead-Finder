@@ -1,9 +1,7 @@
 import { useQuery } from "@tanstack/react-query";
-import { useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { api } from "../api/client";
 import type { PipelineBoard } from "../api/types";
-import { BulkSendModal } from "../components/BulkSendModal";
 import { TopNav } from "../components/TopNav";
 import { downloadCsv, toCsv } from "../lib/csv";
 import { scoreColor, scoreSoftColor } from "../lib/scoring";
@@ -29,17 +27,11 @@ function exportPipelineCsv(board: PipelineBoard) {
   downloadCsv("pipeline-leads.csv", toCsv(headers, rows));
 }
 
-// Disabled for now: Resend is still pinned to the shared test address
-// (onboarding@resend.dev), which only delivers to the account owner's own
-// inbox -- bulk-send would silently fail to reach real recipients for
-// anyone else using a shared deployment. Flip back to true once a verified
-// sending domain is configured. Backend routes are left intact.
-const BULK_SEND_ENABLED = false;
-
 const COLUMN_DOT_COLOR: Record<string, string> = {
   saved: "var(--text-faint)",
   contacted: "var(--accent)",
   responded: "var(--accent-strong)",
+  interested: "var(--good)",
   negotiating: "var(--warn)",
   onboarded: "var(--good)",
 };
@@ -57,8 +49,6 @@ function relativeTime(iso: string): string {
 
 export function CrmPipeline() {
   const navigate = useNavigate();
-  const [bulkSendOpen, setBulkSendOpen] = useState(false);
-
   const { data: board, isLoading } = useQuery({
     queryKey: ["pipeline"],
     queryFn: () => api.get<PipelineBoard>("/crm/pipeline"),
@@ -70,13 +60,13 @@ export function CrmPipeline() {
     <div style={{ minHeight: "100vh", display: "flex", flexDirection: "column" }}>
       <TopNav active="pipeline" />
 
-      <div style={{ padding: "22px 28px 16px 28px", display: "flex", alignItems: "center", justifyContent: "space-between" }}>
+      <div className="pad wrap-sm" style={{ padding: "28px 28px 18px 28px", display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12 }}>
         <div>
-          <h1 style={{ fontSize: 21, fontWeight: 800, letterSpacing: "-0.015em", margin: "0 0 4px 0" }}>
+          <h1 style={{ fontSize: 23, fontWeight: 800, letterSpacing: "-0.02em", margin: "0 0 4px 0" }}>
             Vendor Pipeline
           </h1>
           <div style={{ fontSize: 13, color: "var(--text-faint)" }}>
-            {isLoading ? "Loading…" : `${totalCards} leads across the acquisition funnel`}
+            {isLoading ? "Loading…" : `${totalCards} ${totalCards === 1 ? "lead" : "leads"} across the acquisition funnel`}
           </div>
         </div>
         <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
@@ -102,32 +92,25 @@ export function CrmPipeline() {
             </svg>
             Export CSV
           </button>
-          {BULK_SEND_ENABLED && (
-            <button
-              onClick={() => setBulkSendOpen(true)}
-              disabled={totalCards === 0}
-              style={{
-                padding: "10px 18px",
-                border: "none",
-                borderRadius: 9,
-                background: "var(--accent)",
-                color: "white",
-                fontSize: 13.5,
-                fontWeight: 700,
-                cursor: totalCards === 0 ? "not-allowed" : "pointer",
-                opacity: totalCards === 0 ? 0.5 : 1,
-                boxShadow: "var(--shadow-sm)",
-              }}
-            >
-              Send Bulk Emails
-            </button>
-          )}
         </div>
       </div>
 
-      <div style={{ flex: 1, display: "flex", gap: 14, padding: "0 28px 28px 28px", overflowX: "auto" }}>
+      <div className="pad" style={{ flex: 1, display: "flex", gap: 12, padding: "0 28px 28px 28px", overflowX: "auto" }}>
         {board?.columns.map((col) => (
-          <div key={col.status} style={{ width: 260, flexShrink: 0, display: "flex", flexDirection: "column" }}>
+          <div
+            key={col.status}
+            style={{
+              width: 264,
+              flexShrink: 0,
+              display: "flex",
+              flexDirection: "column",
+              padding: 10,
+              background: "oklch(0.2 0.02 270 / 0.035)",
+              border: "1px solid var(--border)",
+              borderRadius: 14,
+              alignSelf: "stretch",
+            }}
+          >
             <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", padding: "4px 6px 12px 6px" }}>
               <div style={{ display: "flex", alignItems: "center", gap: 7 }}>
                 <div style={{ width: 7, height: 7, borderRadius: "50%", background: COLUMN_DOT_COLOR[col.status] }} />
@@ -135,17 +118,32 @@ export function CrmPipeline() {
               </div>
               <span
                 className="mono"
-                style={{ fontSize: 11.5, color: "var(--text-faint)", background: "var(--surface-sunken)", padding: "1px 7px", borderRadius: 10 }}
+                style={{ fontSize: 11.5, color: "var(--text-soft)", background: "var(--surface)", border: "1px solid var(--border)", padding: "1px 7px", borderRadius: 10 }}
               >
                 {col.cards.length}
               </span>
             </div>
 
             <div style={{ display: "flex", flexDirection: "column", gap: 8, minHeight: 60 }}>
+              {col.cards.length === 0 && (
+                <div
+                  style={{
+                    padding: "18px 10px",
+                    border: "1px dashed var(--border-strong)",
+                    borderRadius: 10,
+                    fontSize: 12,
+                    color: "var(--text-faint)",
+                    textAlign: "center",
+                  }}
+                >
+                  No leads yet
+                </div>
+              )}
               {col.cards.map((card) => (
                 <div
                   key={card.lead_id}
                   onClick={() => navigate(`/leads/${card.lead_id}`)}
+                  className="card-link clickable"
                   style={{
                     background: "var(--surface)",
                     border: "1px solid var(--border)",
@@ -204,8 +202,6 @@ export function CrmPipeline() {
           </div>
         ))}
       </div>
-
-      {BULK_SEND_ENABLED && bulkSendOpen && <BulkSendModal onClose={() => setBulkSendOpen(false)} />}
     </div>
   );
 }

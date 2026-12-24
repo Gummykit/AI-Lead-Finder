@@ -27,11 +27,12 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     setUser(me);
   }, []);
 
-  const register = useCallback(async (email: string, password: string, displayName: string) => {
+  const register = useCallback(async (email: string, password: string, displayName: string, inviteCode?: string) => {
     const res = await api.post<AuthResponse>("/auth/register", {
       email,
       password,
       display_name: displayName,
+      ...(inviteCode ? { invite_code: inviteCode } : {}),
     });
     setToken(res.token);
     setUser(res.user);

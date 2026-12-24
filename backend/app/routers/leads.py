@@ -9,7 +9,7 @@ from app.deps import get_current_user
 from app.models.crm import CrmLeadState
 from app.models.lead import Lead, LeadScore, LeadSource
 from app.models.mission import Mission, MissionRun
-from app.models.research import OutreachDraft, ResearchNote
+from app.models.research import ResearchNote
 from app.models.user import User
 from app.schemas.lead import (
     LeadContact,
@@ -17,10 +17,9 @@ from app.schemas.lead import (
     LeadScoreOut,
     LeadSourceOut,
     LeadSummary,
-    OutreachDraftOut,
     ResearchNoteOut,
 )
-from app.services.lead_service import build_research_note, build_outreach_draft
+from app.services.lead_service import build_research_note
 
 router = APIRouter(tags=["leads"])
 
@@ -101,6 +100,7 @@ async def list_run_leads(
                 crm_status=await _crm_status(db, lead.id),
                 rating=float(lead.rating) if lead.rating is not None else None,
                 rating_count=lead.rating_count,
+                is_mock=lead.is_mock,
             )
         )
 
@@ -144,6 +144,7 @@ async def get_lead(
         crm_status=await _crm_status(db, lead_id),
         rating=float(lead.rating) if lead.rating is not None else None,
         rating_count=lead.rating_count,
+        is_mock=lead.is_mock,
     )
 
 
@@ -187,17 +188,3 @@ async def find_similar_lead(
         status_code=status.HTTP_501_NOT_IMPLEMENTED,
         detail="Find Similar is not implemented in this build.",
     )
-
-
-@router.post("/leads/{lead_id}/outreach", response_model=OutreachDraftOut, status_code=status.HTTP_201_CREATED)
-async def generate_outreach(
-    lead_id: uuid.UUID,
-    db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(get_current_user),
-):
-    lead = await _get_owned_lead(db, lead_id, current_user)
-    draft = build_outreach_draft(lead)
-    db.add(draft)
-    await db.commit()
-    await db.refresh(draft)
-    return OutreachDraftOut.model_validate(draft)

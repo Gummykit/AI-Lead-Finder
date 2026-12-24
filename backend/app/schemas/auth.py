@@ -7,6 +7,7 @@ class RegisterRequest(BaseModel):
     email: EmailStr
     password: str
     display_name: str
+    invite_code: str | None = None
 
 
 class LoginRequest(BaseModel):
@@ -20,6 +21,11 @@ class UserOut(BaseModel):
     display_name: str
 
     model_config = {"from_attributes": True}
+
+
+class SignupInfo(BaseModel):
+    # False while no account exists yet: the first user sets the app up.
+    invite_required: bool
 
 
 class AuthResponse(BaseModel):

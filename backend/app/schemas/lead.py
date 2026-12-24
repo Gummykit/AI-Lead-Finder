@@ -26,6 +26,7 @@ class LeadSummary(BaseModel):
     crm_status: str | None
     rating: float | None
     rating_count: int | None
+    is_mock: bool = False
 
 
 class LeadSourceOut(BaseModel):
@@ -60,6 +61,9 @@ class ResearchEvidenceItem(BaseModel):
     claim: str
     source_url: str | None = None
     confidence: str
+    # The organization's own words backing the claim; present on research
+    # produced by the outreach agent, absent on older template notes.
+    quote: str | None = None
 
 
 class ResearchNoteOut(BaseModel):
@@ -96,14 +100,4 @@ class LeadDetailOut(BaseModel):
     crm_status: str | None
     rating: float | None
     rating_count: int | None
-
-
-class OutreachDraftOut(BaseModel):
-    id: uuid.UUID
-    lead_id: uuid.UUID
-    channel: str
-    draft_text: str
-    status: str
-    created_at: datetime
-
-    model_config = {"from_attributes": True}
+    is_mock: bool = False

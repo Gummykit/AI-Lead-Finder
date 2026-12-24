@@ -16,6 +16,7 @@ interface FormValues {
 }
 
 const RADIUS_OPTIONS = [10, 25, 50, 75, 100];
+const RECENT_LIMIT = 5;
 const LEAD_TYPES: { value: LeadType; label: string }[] = [
   { value: "vendor", label: "Vendors" },
   { value: "organization", label: "Organizations" },
@@ -25,6 +26,7 @@ const LEAD_TYPES: { value: LeadType; label: string }[] = [
 export function MissionForm() {
   const navigate = useNavigate();
   const [showFilters, setShowFilters] = useState(false);
+  const [showAllMissions, setShowAllMissions] = useState(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
 
   const { register, handleSubmit, watch, setValue, formState } = useForm<FormValues>({
@@ -69,7 +71,7 @@ export function MissionForm() {
     <div style={{ minHeight: "100vh", display: "flex", flexDirection: "column" }}>
       <TopNav active="discover" />
 
-      <div style={{ flex: 1, display: "flex", justifyContent: "center", padding: "56px 32px" }}>
+      <div className="pad" style={{ flex: 1, display: "flex", justifyContent: "center", padding: "48px 32px 56px 32px" }}>
         <div style={{ width: "100%", maxWidth: 640 }}>
           <div style={{ marginBottom: 36 }}>
             <div
@@ -95,18 +97,19 @@ export function MissionForm() {
 
           <form
             onSubmit={handleSubmit(onSubmit)}
+            className="card-pad"
             style={{
               background: "var(--surface)",
               border: "1px solid var(--border)",
-              borderRadius: 14,
+              borderRadius: 16,
               padding: 28,
-              boxShadow: "var(--shadow-sm)",
+              boxShadow: "var(--shadow-md)",
               display: "flex",
               flexDirection: "column",
               gap: 20,
             }}
           >
-            <div style={{ display: "grid", gridTemplateColumns: "2fr 1fr", gap: 14 }}>
+            <div className="stack-sm" style={{ display: "grid", gridTemplateColumns: "2fr 1fr", gap: 14 }}>
               <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
                 <label style={labelStyle}>Location</label>
                 <div style={{ position: "relative" }}>
@@ -145,12 +148,15 @@ export function MissionForm() {
 
             <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
               <label style={labelStyle}>Looking for</label>
-              <div style={{ display: "flex", gap: 8 }}>
+              <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
                 {LEAD_TYPES.map((t) => {
                   const active = leadType === t.value;
                   return (
-                    <div
+                    <button
+                      type="button"
                       key={t.value}
+                      aria-pressed={active}
+                      className={active ? undefined : "chip"}
                       onClick={() => setValue("lead_type", t.value)}
                       style={{
                         padding: "9px 16px",
@@ -164,7 +170,7 @@ export function MissionForm() {
                       }}
                     >
                       {t.label}
-                    </div>
+                    </button>
                   );
                 })}
               </div>
@@ -180,9 +186,11 @@ export function MissionForm() {
               />
             </div>
 
-            <div
+            <button
+              type="button"
+              aria-expanded={showFilters}
               onClick={() => setShowFilters((v) => !v)}
-              style={{ display: "flex", alignItems: "center", gap: 6, paddingTop: 4, cursor: "pointer" }}
+              style={{ display: "flex", alignItems: "center", gap: 6, padding: "4px 0 0 0", cursor: "pointer", border: "none", background: "transparent", alignSelf: "flex-start" }}
             >
               <svg
                 width="14"
@@ -194,10 +202,10 @@ export function MissionForm() {
                 <path d="M6 9l6 6 6-6" stroke="var(--text-soft)" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
               </svg>
               <span style={{ fontSize: 13, fontWeight: 700, color: "var(--text-soft)" }}>Optional filters</span>
-            </div>
+            </button>
 
             {showFilters && (
-              <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 14 }}>
+              <div className="stack-sm" style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 14 }}>
                 <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
                   <label style={labelStyle}>Industry</label>
                   <input {...register("industry")} placeholder="e.g. specialty foods" style={inputStyle} />
@@ -216,11 +224,12 @@ export function MissionForm() {
               </div>
             )}
 
-            {submitError && <div style={{ fontSize: 13, color: "var(--warn)" }}>{submitError}</div>}
+            {submitError && <div role="alert" style={{ fontSize: 13, color: "var(--danger)" }}>{submitError}</div>}
 
             <button
               type="submit"
               disabled={formState.isSubmitting}
+              className="btn-primary"
               style={{
                 marginTop: 4,
                 width: "100%",
@@ -260,14 +269,16 @@ export function MissionForm() {
               {!missions || missions.length === 0 ? (
                 <div style={{ fontSize: 13, color: "var(--text-faint)" }}>No missions yet — start one above.</div>
               ) : (
-                missions.map((m) => (
+                (showAllMissions ? missions : missions.slice(0, RECENT_LIMIT)).map((m) => (
                   <div
                     key={m.id}
                     onClick={() => m.latest_run_id && navigate(`/results/${m.latest_run_id}`)}
+                    className={m.latest_run_id ? "card-link clickable" : undefined}
                     style={{
                       display: "flex",
                       alignItems: "center",
                       justifyContent: "space-between",
+                      gap: 12,
                       padding: "14px 16px",
                       background: "var(--surface)",
                       border: "1px solid var(--border)",
@@ -281,7 +292,7 @@ export function MissionForm() {
                       </div>
                       <div style={{ fontSize: 12, color: "var(--text-faint)", marginTop: 2 }}>
                         {m.radius_miles} mi radius · {new Date(m.created_at).toLocaleDateString()} ·{" "}
-                        {m.lead_count} leads
+                        {m.lead_count} {m.lead_count === 1 ? "lead" : "leads"}
                       </div>
                     </div>
                     <svg width="16" height="16" viewBox="0 0 24 24" fill="none">
@@ -289,6 +300,26 @@ export function MissionForm() {
                     </svg>
                   </div>
                 ))
+              )}
+              {missions && missions.length > RECENT_LIMIT && (
+                <button
+                  type="button"
+                  onClick={() => setShowAllMissions((v) => !v)}
+                  style={{
+                    alignSelf: "center",
+                    marginTop: 4,
+                    padding: "8px 14px",
+                    border: "1px solid var(--border-strong)",
+                    borderRadius: 8,
+                    background: "var(--surface)",
+                    color: "var(--text-soft)",
+                    fontSize: 12.5,
+                    fontWeight: 700,
+                    cursor: "pointer",
+                  }}
+                >
+                  {showAllMissions ? "Show fewer" : `Show all ${missions.length} missions`}
+                </button>
               )}
             </div>
           </div>

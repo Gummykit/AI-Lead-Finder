@@ -1,8 +1,9 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useEffect } from "react";
+import { useEffect, useRef } from "react";
 import { useNavigate, useParams } from "react-router-dom";
 import { api, ApiError } from "../api/client";
-import type { LeadDetail as LeadDetailType, OutreachDraft } from "../api/types";
+import type { LeadDetail as LeadDetailType, OutreachSequence } from "../api/types";
+import { ExternalLink, isSequenceRunning, primaryContact, SequenceDetail, SequenceStatusBadge } from "../components/SequenceDetail";
 import { StarRating } from "../components/StarRating";
 import { TopNav } from "../components/TopNav";
 import { priorityLabel, scoreColor, scoreSoftColor } from "../lib/scoring";
@@ -47,9 +48,40 @@ export function LeadDetail() {
     onSuccess: () => queryClient.invalidateQueries({ queryKey: ["lead", leadId] }),
   });
 
-  const outreachMutation = useMutation<OutreachDraft, ApiError>({
-    mutationFn: () => api.post(`/leads/${leadId}/outreach`),
+  const { data: sequence } = useQuery<OutreachSequence | null, ApiError>({
+    queryKey: ["lead-outreach", leadId],
+    queryFn: async () => {
+      try {
+        return await api.get<OutreachSequence>(`/leads/${leadId}/outreach`);
+      } catch (err) {
+        // 404 just means nothing has been prepared for this lead yet.
+        if (err instanceof ApiError && err.status === 404) return null;
+        throw err;
+      }
+    },
+    enabled: !!leadId,
+    retry: false,
+    refetchInterval: (query) => (query.state.data && isSequenceRunning(query.state.data) ? 3000 : false),
   });
+
+  const prepareMutation = useMutation<OutreachSequence, ApiError>({
+    mutationFn: () => api.post<OutreachSequence>(`/leads/${leadId}/outreach/prepare`),
+    onSuccess: (started) => {
+      queryClient.setQueryData(["lead-outreach", leadId], started);
+      queryClient.invalidateQueries({ queryKey: ["lead", leadId] });
+    },
+  });
+
+  // Preparing rewrites the lead's research and contact email, so reload the
+  // lead when a sequence we were watching finishes.
+  const sequenceStatus = sequence?.status;
+  const previousStatus = useRef(sequenceStatus);
+  useEffect(() => {
+    if (previousStatus.current === "preparing" && sequenceStatus && sequenceStatus !== "preparing") {
+      queryClient.invalidateQueries({ queryKey: ["lead", leadId] });
+    }
+    previousStatus.current = sequenceStatus;
+  }, [sequenceStatus, leadId, queryClient]);
 
   if (isLoading || !lead) {
     return (
@@ -60,29 +92,59 @@ export function LeadDetail() {
   }
 
   const score = lead.score?.total_score ?? null;
+  const foundContact = sequence ? primaryContact(sequence) : undefined;
+  const preparing = prepareMutation.isPending || (!!sequence && isSequenceRunning(sequence));
+  const prepareBlockedReason = lead.is_mock
+    ? "Demo data, not a real organization"
+    : !lead.crm_status
+      ? "Save this lead to the pipeline first"
+      : undefined;
+  const prepareDisabled = preparing || !!prepareBlockedReason;
 
   return (
     <div style={{ minHeight: "100vh", display: "flex", flexDirection: "column" }}>
       <TopNav active="discover" />
 
-      <div style={{ padding: "18px 28px 0 28px", display: "flex", alignItems: "center", gap: 6, fontSize: 12.5, color: "var(--text-faint)" }}>
-        <span onClick={() => navigate(-1)} style={{ cursor: "pointer" }}>
-          Back to results
-        </span>
-        <svg width="12" height="12" viewBox="0 0 24 24" fill="none">
-          <path d="M9 6l6 6-6 6" stroke="var(--text-faint)" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
-        </svg>
-        <span style={{ color: "var(--text-soft)", fontWeight: 600 }}>{lead.org_name}</span>
+      <div className="page pad" style={{ padding: "18px 28px 0 28px", display: "flex", alignItems: "center", gap: 6, fontSize: 12.5, color: "var(--text-faint)" }}>
+        <button
+          type="button"
+          className="text-link"
+          onClick={() => navigate(-1)}
+          style={{ display: "flex", alignItems: "center", gap: 4, padding: 0, border: "none", background: "transparent", color: "var(--text-soft)", fontSize: 12.5, fontWeight: 600 }}
+        >
+          <svg width="12" height="12" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+            <path d="M15 6l-6 6 6 6" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
+          </svg>
+          Back
+        </button>
+        <span aria-hidden="true">/</span>
+        <span style={{ color: "var(--text-soft)", fontWeight: 600, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{lead.org_name}</span>
       </div>
 
-      <div style={{ padding: "16px 28px 40px 28px", display: "grid", gridTemplateColumns: "1fr 340px", gap: 24, alignItems: "flex-start" }}>
-        <div style={{ display: "flex", flexDirection: "column", gap: 20 }}>
+      <div className="page pad lead-grid" style={{ padding: "16px 28px 48px 28px", display: "grid", gridTemplateColumns: "minmax(0, 1fr) 340px", gap: 24, alignItems: "flex-start" }}>
+        <div style={{ display: "flex", flexDirection: "column", gap: 20, minWidth: 0 }}>
           <Card>
-            <div style={{ display: "flex", alignItems: "flex-start", justifyContent: "space-between" }}>
-              <div>
-                <h1 style={{ fontSize: 23, fontWeight: 800, letterSpacing: "-0.015em", margin: "0 0 6px 0" }}>
-                  {lead.org_name}
-                </h1>
+            <div style={{ display: "flex", alignItems: "flex-start", justifyContent: "space-between", gap: 16 }}>
+              <div style={{ minWidth: 0 }}>
+                <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap", marginBottom: 6 }}>
+                  <h1 style={{ fontSize: 23, fontWeight: 800, letterSpacing: "-0.015em", margin: 0 }}>{lead.org_name}</h1>
+                  {lead.is_mock && (
+                    <span
+                      title="Sample data, not a real organization"
+                      style={{
+                        fontSize: 11,
+                        fontWeight: 700,
+                        color: "var(--text)",
+                        background: "var(--warn-soft)",
+                        padding: "3px 8px",
+                        borderRadius: 10,
+                        whiteSpace: "nowrap",
+                      }}
+                    >
+                      Demo data
+                    </span>
+                  )}
+                </div>
                 <div style={{ fontSize: 13.5, color: "var(--text-faint)" }}>
                   {lead.industry_category} {lead.distance_miles != null ? `· ${lead.distance_miles} mi away` : ""}
                 </div>
@@ -92,11 +154,11 @@ export function LeadDetail() {
                   </div>
                 )}
               </div>
-              <div style={{ textAlign: "center", padding: "10px 18px", background: scoreSoftColor(score), borderRadius: 10 }}>
+              <div style={{ flexShrink: 0, textAlign: "center", padding: "12px 18px", background: scoreSoftColor(score), borderRadius: 12 }}>
                 <div className="mono" style={{ fontSize: 26, fontWeight: 600, color: scoreColor(score), lineHeight: 1 }}>
                   {score ?? "—"}
                 </div>
-                <div style={{ fontSize: 10.5, fontWeight: 700, color: scoreColor(score), textTransform: "uppercase", letterSpacing: "0.03em", marginTop: 2 }}>
+                <div style={{ fontSize: 10.5, fontWeight: 700, color: scoreColor(score), textTransform: "uppercase", letterSpacing: "0.03em", marginTop: 5 }}>
                   {priorityLabel(score)}
                 </div>
               </div>
@@ -109,11 +171,11 @@ export function LeadDetail() {
               {lead.research?.overview || lead.description}
             </p>
 
-            <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 16, marginTop: 20, paddingTop: 20, borderTop: "1px solid var(--border)" }}>
+            <div className="stack-sm" style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 16, marginTop: 20, paddingTop: 20, borderTop: "1px solid var(--border)" }}>
               <Field label="Products / Services" value={lead.products_services?.join(", ") || lead.industry_category} />
               <Field label="Business Model" value={lead.research?.business_model} />
               <Field label="Geographic Coverage" value={lead.research?.geographic_coverage} />
-              <Field label="Potential Relationship" value={lead.research?.potential_relationship || lead.relationship_type} />
+              <Field label="Potential Relationship" value={capitalize(lead.research?.potential_relationship || lead.relationship_type)} />
             </div>
           </Card>
 
@@ -136,13 +198,19 @@ export function LeadDetail() {
                         background: e.confidence === "high" ? "var(--good)" : "var(--warn)",
                       }}
                     />
-                    <div style={{ flex: 1 }}>
+                    <div style={{ flex: 1, minWidth: 0 }}>
                       <div style={{ fontSize: 13, color: "var(--text)", lineHeight: 1.5 }}>{e.claim}</div>
-                      <div style={{ display: "flex", alignItems: "center", gap: 6, marginTop: 6 }}>
-                        {e.source_url && (
-                          <span style={{ fontSize: 11.5, color: "var(--accent)", fontWeight: 600 }}>{e.source_url}</span>
-                        )}
-                        <span style={{ fontSize: 11, color: "var(--text-faint)" }}>· {e.confidence} confidence</span>
+                      {e.quote && (
+                        <div style={{ fontSize: 12.5, color: "var(--text-soft)", fontStyle: "italic", lineHeight: 1.5, marginTop: 4 }}>
+                          “{e.quote}”
+                        </div>
+                      )}
+                      <div style={{ display: "flex", alignItems: "center", gap: 6, marginTop: 6, flexWrap: "wrap" }}>
+                        {e.source_url && <ExternalLink href={e.source_url} />}
+                        <span style={{ fontSize: 11.5, color: "var(--text-faint)" }}>
+                          {e.source_url ? "· " : ""}
+                          {capitalize(e.confidence)} confidence
+                        </span>
                       </div>
                     </div>
                   </div>
@@ -152,7 +220,7 @@ export function LeadDetail() {
           )}
 
           {lead.research?.suggested_pitch && (
-            <div style={{ background: "var(--accent-soft)", border: "1px solid var(--accent-border)", borderRadius: 14, padding: 24 }}>
+            <div className="card-pad" style={{ background: "var(--accent-soft)", border: "1px solid var(--accent-border)", borderRadius: 14, padding: 24 }}>
               <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 10 }}>
                 <svg width="16" height="16" viewBox="0 0 24 24" fill="none">
                   <path d="M12 2l2.4 7.2H22l-6 4.6 2.3 7.2-6.3-4.6-6.3 4.6 2.3-7.2-6-4.6h7.6z" stroke="var(--accent-strong)" strokeWidth="1.6" strokeLinejoin="round" />
@@ -163,17 +231,21 @@ export function LeadDetail() {
             </div>
           )}
 
-          {outreachMutation.data && (
+          {sequence && (
             <Card>
-              <SectionTitle>Outreach Draft</SectionTitle>
-              <p style={{ fontSize: 13.5, lineHeight: 1.6, color: "var(--text-soft)", whiteSpace: "pre-wrap", margin: 0 }}>
-                {outreachMutation.data.draft_text}
-              </p>
+              <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 10, marginBottom: 6 }}>
+                <div style={{ fontSize: 15, fontWeight: 800, letterSpacing: "-0.01em", color: "var(--text)" }}>Outreach</div>
+                <SequenceStatusBadge status={sequence.status} />
+              </div>
+              <div style={{ fontSize: 12.5, color: "var(--text-faint)", marginBottom: 16, lineHeight: 1.5 }}>
+                {sequence.reason || "Drafts for review. Nothing is sent yet."}
+              </div>
+              <SequenceDetail sequence={sequence} />
             </Card>
           )}
         </div>
 
-        <div style={{ display: "flex", flexDirection: "column", gap: 16, position: "sticky", top: 20 }}>
+        <div className="lead-side" style={{ display: "flex", flexDirection: "column", gap: 16, position: "sticky", top: 80, minWidth: 0 }}>
           {lead.score && (
             <Card>
               <SectionTitle>Score Breakdown</SectionTitle>
@@ -186,7 +258,7 @@ export function LeadDetail() {
                         {Math.round(factor.raw * 100)}%
                       </span>
                     </div>
-                    <div style={{ height: 5, background: "var(--surface-sunken)", borderRadius: 3, overflow: "hidden" }}>
+                    <div style={{ height: 6, background: "var(--surface-sunken)", borderRadius: 3, overflow: "hidden" }}>
                       <div style={{ height: "100%", width: `${Math.round(factor.raw * 100)}%`, background: "var(--accent)", borderRadius: 3 }} />
                     </div>
                   </div>
@@ -199,8 +271,19 @@ export function LeadDetail() {
             <SectionTitle>Contact</SectionTitle>
             <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
               {lead.business_email && <ContactRow icon="mail" text={lead.business_email} />}
+              {foundContact && (
+                <div style={{ fontSize: 12, color: "var(--text-faint)", paddingLeft: 24, marginTop: -4 }}>
+                  {foundContact.email !== lead.business_email && (
+                    <div style={{ color: "var(--text-soft)", overflowWrap: "anywhere" }}>{foundContact.email}</div>
+                  )}
+                  Found on <ExternalLink href={foundContact.source_url} />
+                </div>
+              )}
               {lead.business_phone && <ContactRow icon="phone" text={lead.business_phone} />}
-              {lead.website && <ContactRow icon="globe" text={lead.website} accent />}
+              {lead.website && <ContactRow icon="globe" text={lead.website} href={websiteHref(lead.website)} />}
+              {!lead.business_email && !lead.business_phone && !lead.website && (
+                <div style={{ fontSize: 12.5, color: "var(--text-faint)" }}>No contact details on file.</div>
+              )}
             </div>
           </Card>
 
@@ -208,20 +291,32 @@ export function LeadDetail() {
             <button
               onClick={() => saveMutation.mutate()}
               disabled={saveMutation.isPending || !!lead.crm_status}
-              style={primaryButtonStyle}
+              className={lead.crm_status ? undefined : "btn-primary"}
+              style={lead.crm_status ? savedButtonStyle : primaryButtonStyle}
             >
-              {lead.crm_status ? "Saved to Pipeline" : saveMutation.isPending ? "Saving…" : "Save to Pipeline"}
+              {lead.crm_status ? "✓ Saved to pipeline" : saveMutation.isPending ? "Saving…" : "Save to pipeline"}
             </button>
             <button
-              onClick={() => outreachMutation.mutate()}
-              disabled={outreachMutation.isPending}
-              style={secondaryButtonStyle}
+              type="button"
+              onClick={() => prepareMutation.mutate()}
+              disabled={prepareDisabled}
+              title={prepareBlockedReason}
+              style={
+                prepareDisabled
+                  ? { ...secondaryButtonStyle, color: "var(--text-faint)", cursor: "not-allowed" }
+                  : secondaryButtonStyle
+              }
             >
-              {outreachMutation.isPending ? "Generating…" : "Generate Outreach"}
+              {preparing ? "Preparing…" : sequence ? "Prepare again" : "Prepare outreach"}
             </button>
-            <button disabled style={{ ...secondaryButtonStyle, color: "var(--text-faint)", cursor: "not-allowed" }} title="Not available in this build">
-              Find Similar
-            </button>
+            {prepareBlockedReason && (
+              <div style={{ fontSize: 12, color: "var(--text-faint)", lineHeight: 1.5, textAlign: "center" }}>{prepareBlockedReason}.</div>
+            )}
+            {prepareMutation.isError && (
+              <div role="alert" style={{ fontSize: 12.5, color: "var(--danger)", lineHeight: 1.5 }}>
+                {prepareMutation.error.message}
+              </div>
+            )}
           </div>
         </div>
       </div>
@@ -231,14 +326,14 @@ export function LeadDetail() {
 
 function Card({ children }: { children: React.ReactNode }) {
   return (
-    <div style={{ background: "var(--surface)", border: "1px solid var(--border)", borderRadius: 14, padding: 24, boxShadow: "var(--shadow-sm)" }}>
+    <div className="card-pad" style={{ background: "var(--surface)", border: "1px solid var(--border)", borderRadius: 14, padding: 24, boxShadow: "var(--shadow-sm)", minWidth: 0 }}>
       {children}
     </div>
   );
 }
 
 function SectionTitle({ children }: { children: React.ReactNode }) {
-  return <div style={{ fontSize: 13, fontWeight: 700, color: "var(--text)", marginBottom: 10 }}>{children}</div>;
+  return <div style={{ fontSize: 15, fontWeight: 800, letterSpacing: "-0.01em", color: "var(--text)", marginBottom: 12 }}>{children}</div>;
 }
 
 function Field({ label, value }: { label: string; value: string | null | undefined }) {
@@ -252,7 +347,16 @@ function Field({ label, value }: { label: string; value: string | null | undefin
   );
 }
 
-function ContactRow({ icon, text, accent }: { icon: "mail" | "phone" | "globe"; text: string; accent?: boolean }) {
+function capitalize(value: string | null | undefined): string | null | undefined {
+  return value ? value[0].toUpperCase() + value.slice(1) : value;
+}
+
+/** Stored websites sometimes lack a scheme; only plain http(s) is linked. */
+function websiteHref(website: string): string {
+  return /^https?:\/\//i.test(website) ? website : `https://${website}`;
+}
+
+function ContactRow({ icon, text, href }: { icon: "mail" | "phone" | "globe"; text: string; href?: string }) {
   const paths: Record<string, JSX.Element> = {
     mail: (
       <>
@@ -275,11 +379,17 @@ function ContactRow({ icon, text, accent }: { icon: "mail" | "phone" | "globe"; 
     ),
   };
   return (
-    <div style={{ display: "flex", alignItems: "center", gap: 9 }}>
-      <svg width="15" height="15" viewBox="0 0 24 24" fill="none">
+    <div style={{ display: "flex", alignItems: "flex-start", gap: 9 }}>
+      <svg width="15" height="15" viewBox="0 0 24 24" fill="none" aria-hidden="true" style={{ flexShrink: 0, marginTop: 1 }}>
         {paths[icon]}
       </svg>
-      <span style={{ fontSize: 12.5, color: accent ? "var(--accent)" : "var(--text-soft)" }}>{text}</span>
+      {href ? (
+        <a href={href} target="_blank" rel="noopener noreferrer" style={{ fontSize: 12.5, fontWeight: 600, overflowWrap: "anywhere", minWidth: 0 }}>
+          {text.replace(/^https?:\/\//i, "").replace(/\/$/, "")}
+        </a>
+      ) : (
+        <span style={{ fontSize: 12.5, color: "var(--text-soft)", overflowWrap: "anywhere", minWidth: 0 }}>{text}</span>
+      )}
     </div>
   );
 }
@@ -294,6 +404,16 @@ const primaryButtonStyle: React.CSSProperties = {
   fontWeight: 700,
   cursor: "pointer",
   boxShadow: "var(--shadow-sm)",
+};
+
+const savedButtonStyle: React.CSSProperties = {
+  padding: 12,
+  border: "1px solid transparent",
+  borderRadius: 9,
+  background: "var(--good-soft)",
+  color: "var(--good)",
+  fontSize: 13.5,
+  fontWeight: 700,
 };
 
 const secondaryButtonStyle: React.CSSProperties = {

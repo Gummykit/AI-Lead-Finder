@@ -90,22 +90,27 @@ def run_mission(mission_run_id: str) -> None:
 
         advance("discovering")
         raw_hits_by_strategy = []
+        failed_searches = 0
         for strategy in strategies:
             if real_source is not None:
                 source, extractor = real_source
                 try:
                     hits = source.search(strategy, rng=rng)
-                except Exception:
-                    # A live API hiccup shouldn't sink the whole mission run --
-                    # fall back to the mock source for this strategy instead.
-                    fallback = build_source(strategy.source, mission.lead_type, center, float(mission.radius_miles))
-                    hits = fallback.search(strategy, rng=rng)
-                    extractor = None
+                except Exception:  # noqa: BLE001
+                    # A live API hiccup shouldn't sink the whole mission run,
+                    # but it must not be papered over with mock results
+                    # either: made-up organizations would sit next to real
+                    # ones. Skip this search and report it.
+                    failed_searches += 1
+                    continue
             else:
                 fallback = build_source(strategy.source, mission.lead_type, center, float(mission.radius_miles))
                 hits = fallback.search(strategy, rng=rng)
                 extractor = None
             raw_hits_by_strategy.append((strategy, hits, extractor))
+
+        if real_source is not None and failed_searches == len(strategies):
+            raise RuntimeError("the live search service could not be reached")
 
         advance("extracting")
         created_leads: list[Lead] = []
@@ -132,6 +137,7 @@ def run_mission(mission_run_id: str) -> None:
                     business_phone=extracted.business_phone,
                     rating=extracted.rating,
                     rating_count=extracted.rating_count,
+                    is_mock=extractor is None,
                 )
                 db.add(lead)
                 db.flush()  # assign lead.id
@@ -190,6 +196,7 @@ def run_mission(mission_run_id: str) -> None:
             "after_dedup": len(active_leads),
             "qualified": len(qualified_leads),
             "sources_used": sorted(actual_sources),
+            "failed_searches": failed_searches,
         }
         run.status = "completed"
         from datetime import datetime, timezone

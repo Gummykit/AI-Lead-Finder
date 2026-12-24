@@ -1,0 +1,269 @@
+"""Outreach agent, phase 1: sender profile, and preparing a contact,
+research and a draft email sequence for saved leads. Nothing here sends
+email; drafts are for review only.
+"""
+import uuid
+from datetime import datetime, timedelta, timezone
+
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, status
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.config import settings
+from app.db import get_db
+from app.deps import get_current_user
+from app.llm.client import llm_configured
+from app.models.crm import CrmLeadState
+from app.models.lead import Lead
+from app.models.mission import Mission, MissionRun
+from app.models.outreach import Contact, OutreachMessage, OutreachSequence, SenderProfile
+from app.models.user import User
+from app.outreach.pipeline import render_footer
+from app.routers.leads import _get_owned_lead
+from app.schemas.outreach import (
+    ContactOut,
+    MessageOut,
+    OutreachStatusOut,
+    PrepareSavedResult,
+    PrepareSkipped,
+    ProblemOut,
+    SenderProfileIn,
+    SenderProfileOut,
+    SequenceOut,
+)
+from app.tasks.outreach_tasks import prepare_outreach, sender_facts
+
+router = APIRouter(tags=["outreach"])
+
+# A "preparing" sequence older than this was interrupted (the server
+# restarted or went to sleep mid-job) and may be started again.
+STALE_AFTER = timedelta(minutes=10)
+MAX_BATCH = 20
+REQUIRED_PROFILE_FIELDS = ("sender_name", "company", "offer", "call_to_action", "postal_address")
+
+
+def profile_complete(profile: SenderProfile | None) -> bool:
+    return profile is not None and all(getattr(profile, name).strip() for name in REQUIRED_PROFILE_FIELDS)
+
+
+def _profile_out(profile: SenderProfile | None) -> SenderProfileOut:
+    return SenderProfileOut(
+        sender_name=profile.sender_name if profile else "",
+        company=profile.company if profile else "",
+        offer=profile.offer if profile else "",
+        call_to_action=profile.call_to_action if profile else "",
+        postal_address=profile.postal_address if profile else "",
+        signature=profile.signature if profile else "",
+        complete=profile_complete(profile),
+    )
+
+
+def block_reason(lead: Lead, crm_state: CrmLeadState | None) -> str | None:
+    """Why outreach can't be prepared for this lead, or None if it can."""
+    if lead.is_mock:
+        return "This is demo data, not a real organization."
+    if lead.org_type == "event":
+        return "Outreach isn't available for event leads yet."
+    if crm_state is None:
+        return "Save this lead to the pipeline first."
+    return None
+
+
+def _is_running(sequence: OutreachSequence) -> bool:
+    return sequence.status == "preparing" and datetime.now(timezone.utc) - sequence.updated_at < STALE_AFTER
+
+
+async def _sequence_out(
+    db: AsyncSession, sequence: OutreachSequence, lead: Lead, profile: SenderProfile | None
+) -> SequenceOut:
+    contacts = (
+        await db.execute(
+            select(Contact).where(Contact.lead_id == lead.id).order_by(Contact.is_primary.desc(), Contact.created_at)
+        )
+    ).scalars().all()
+    messages = (
+        await db.execute(
+            select(OutreachMessage).where(OutreachMessage.sequence_id == sequence.id).order_by(OutreachMessage.step)
+        )
+    ).scalars().all()
+    footer = render_footer(sender_facts(profile)) if profile_complete(profile) else ""
+    return SequenceOut(
+        id=sequence.id,
+        lead_id=lead.id,
+        org_name=lead.org_name,
+        website=lead.website,
+        status=sequence.status,
+        reason=sequence.reason,
+        contacts=[ContactOut.model_validate(c) for c in contacts],
+        pages_read=sequence.pages_read or [],
+        messages=[
+            MessageOut(
+                step=m.step,
+                subject=m.subject,
+                body=m.body,
+                full_text=f"{m.body}\n\n{footer}" if footer else m.body,
+            )
+            for m in messages
+        ],
+        problems=[ProblemOut(**p) for p in (sequence.problems or [])],
+        llm_model=sequence.llm_model,
+        llm_calls=sequence.llm_calls,
+        created_at=sequence.created_at,
+        updated_at=sequence.updated_at,
+    )
+
+
+def _require_ready_to_prepare(profile: SenderProfile | None) -> None:
+    if not profile_complete(profile):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Fill in your sender details in Settings before preparing outreach.",
+        )
+    if not llm_configured():
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="No AI model key is configured on the server.",
+        )
+
+
+async def _start_sequence(db: AsyncSession, lead: Lead, user: User) -> OutreachSequence | None:
+    """Creates or resets the lead's sequence to 'preparing'. Returns None
+    if one is already being prepared."""
+    result = await db.execute(select(OutreachSequence).where(OutreachSequence.lead_id == lead.id))
+    sequence = result.scalar_one_or_none()
+    if sequence is None:
+        sequence = OutreachSequence(lead_id=lead.id, owner_id=user.id, status="preparing")
+        db.add(sequence)
+    elif _is_running(sequence):
+        return None
+    else:
+        sequence.status = "preparing"
+        sequence.reason = None
+        sequence.problems = []
+        sequence.updated_at = datetime.now(timezone.utc)
+    await db.flush()
+    return sequence
+
+
+@router.get("/settings/sender-profile", response_model=SenderProfileOut)
+async def get_sender_profile(db: AsyncSession = Depends(get_db), current_user: User = Depends(get_current_user)):
+    return _profile_out(await db.get(SenderProfile, current_user.id))
+
+
+@router.put("/settings/sender-profile", response_model=SenderProfileOut)
+async def put_sender_profile(
+    payload: SenderProfileIn,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    profile = await db.get(SenderProfile, current_user.id)
+    if profile is None:
+        profile = SenderProfile(owner_id=current_user.id)
+        db.add(profile)
+    for name, value in payload.model_dump().items():
+        setattr(profile, name, value.strip())
+    profile.updated_at = datetime.now(timezone.utc)
+    await db.commit()
+    await db.refresh(profile)
+    return _profile_out(profile)
+
+
+@router.get("/outreach/status", response_model=OutreachStatusOut)
+async def outreach_status(db: AsyncSession = Depends(get_db), current_user: User = Depends(get_current_user)):
+    return OutreachStatusOut(
+        llm_configured=llm_configured(),
+        llm_provider=settings.llm_provider,
+        llm_model=settings.llm_model,
+        sender_profile_complete=profile_complete(await db.get(SenderProfile, current_user.id)),
+    )
+
+
+@router.post("/leads/{lead_id}/outreach/prepare", response_model=SequenceOut, status_code=status.HTTP_202_ACCEPTED)
+async def prepare_lead_outreach(
+    lead_id: uuid.UUID,
+    background_tasks: BackgroundTasks,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    lead = await _get_owned_lead(db, lead_id, current_user)
+    if reason := block_reason(lead, await db.get(CrmLeadState, lead_id)):
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=reason)
+    profile = await db.get(SenderProfile, current_user.id)
+    _require_ready_to_prepare(profile)
+
+    sequence = await _start_sequence(db, lead, current_user)
+    if sequence is None:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Outreach for this lead is already being prepared.")
+    await db.commit()
+    await db.refresh(sequence)
+
+    background_tasks.add_task(prepare_outreach, [str(sequence.id)])
+    return await _sequence_out(db, sequence, lead, profile)
+
+
+@router.get("/leads/{lead_id}/outreach", response_model=SequenceOut)
+async def get_lead_outreach(
+    lead_id: uuid.UUID,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    lead = await _get_owned_lead(db, lead_id, current_user)
+    result = await db.execute(select(OutreachSequence).where(OutreachSequence.lead_id == lead_id))
+    sequence = result.scalar_one_or_none()
+    if sequence is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="No outreach has been prepared for this lead")
+    return await _sequence_out(db, sequence, lead, await db.get(SenderProfile, current_user.id))
+
+
+@router.get("/outreach/sequences", response_model=list[SequenceOut])
+async def list_sequences(db: AsyncSession = Depends(get_db), current_user: User = Depends(get_current_user)):
+    result = await db.execute(
+        select(OutreachSequence, Lead)
+        .join(Lead, Lead.id == OutreachSequence.lead_id)
+        .where(OutreachSequence.owner_id == current_user.id)
+        .order_by(OutreachSequence.updated_at.desc())
+    )
+    profile = await db.get(SenderProfile, current_user.id)
+    return [await _sequence_out(db, sequence, lead, profile) for sequence, lead in result.all()]
+
+
+@router.post("/outreach/prepare-saved", response_model=PrepareSavedResult, status_code=status.HTTP_202_ACCEPTED)
+async def prepare_saved_leads(
+    background_tasks: BackgroundTasks,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Prepares outreach for saved pipeline leads that don't have any yet,
+    up to MAX_BATCH per call."""
+    profile = await db.get(SenderProfile, current_user.id)
+    _require_ready_to_prepare(profile)
+
+    result = await db.execute(
+        select(CrmLeadState, Lead)
+        .join(Lead, Lead.id == CrmLeadState.lead_id)
+        .join(MissionRun, MissionRun.id == Lead.mission_run_id)
+        .join(Mission, Mission.id == MissionRun.mission_id)
+        .outerjoin(OutreachSequence, OutreachSequence.lead_id == Lead.id)
+        .where(Mission.owner_id == current_user.id, CrmLeadState.status == "saved", OutreachSequence.id.is_(None))
+        .order_by(CrmLeadState.updated_at)
+    )
+
+    queued: list[str] = []
+    skipped: list[PrepareSkipped] = []
+    for crm_state, lead in result.all():
+        if reason := block_reason(lead, crm_state):
+            skipped.append(PrepareSkipped(lead_id=lead.id, org_name=lead.org_name, reason=reason))
+            continue
+        if len(queued) >= MAX_BATCH:
+            skipped.append(
+                PrepareSkipped(lead_id=lead.id, org_name=lead.org_name, reason=f"Over the limit of {MAX_BATCH} per batch; run again later.")
+            )
+            continue
+        sequence = await _start_sequence(db, lead, current_user)
+        if sequence is not None:
+            queued.append(str(sequence.id))
+    await db.commit()
+
+    if queued:
+        background_tasks.add_task(prepare_outreach, queued)
+    return PrepareSavedResult(queued=len(queued), skipped=skipped)

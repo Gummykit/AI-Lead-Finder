@@ -87,6 +87,7 @@ export interface LeadSummary {
   crm_status: string | null;
   rating: number | null;
   rating_count: number | null;
+  is_mock: boolean;
 }
 
 export interface ScoreFactor {
@@ -108,6 +109,7 @@ export interface ResearchEvidenceItem {
   claim: string;
   source_url: string | null;
   confidence: string;
+  quote?: string | null;
 }
 
 export interface ResearchNote {
@@ -142,15 +144,83 @@ export interface LeadDetail {
   crm_status: string | null;
   rating: number | null;
   rating_count: number | null;
+  is_mock: boolean;
 }
 
-export interface OutreachDraft {
+export interface SignupInfo {
+  invite_required: boolean;
+}
+
+export interface SenderProfileInput {
+  sender_name: string;
+  company: string;
+  offer: string;
+  call_to_action: string;
+  postal_address: string;
+  signature: string;
+}
+
+export interface SenderProfile extends SenderProfileInput {
+  complete: boolean;
+}
+
+export interface OutreachStatus {
+  llm_configured: boolean;
+  llm_provider: string;
+  llm_model: string;
+  sender_profile_complete: boolean;
+}
+
+export type SequenceStatus = "preparing" | "ready" | "no_contact" | "needs_info" | "duplicate" | "failed";
+
+export type OutreachStep = 1 | 2 | 3;
+
+export interface OutreachContact {
+  email: string;
+  kind: "shared" | "personal";
+  source_url: string;
+  is_primary: boolean;
+}
+
+export interface OutreachMessage {
+  step: OutreachStep;
+  subject: string;
+  body: string;
+  // body plus the sign-off, postal address and opt-out line, as it would be sent.
+  full_text: string;
+}
+
+export interface OutreachProblem {
+  step: OutreachStep;
+  problem: string;
+}
+
+export interface OutreachSequence {
   id: string;
   lead_id: string;
-  channel: string;
-  draft_text: string;
-  status: string;
+  org_name: string;
+  website: string | null;
+  status: SequenceStatus;
+  reason: string | null;
+  contacts: OutreachContact[];
+  pages_read: string[];
+  messages: OutreachMessage[];
+  problems: OutreachProblem[];
+  llm_model: string | null;
+  llm_calls: number;
   created_at: string;
+  updated_at: string;
+}
+
+export interface PrepareSkipped {
+  lead_id: string;
+  org_name: string;
+  reason: string;
+}
+
+export interface PrepareSavedResult {
+  queued: number;
+  skipped: PrepareSkipped[];
 }
 
 export type CrmStatus =
@@ -191,41 +261,6 @@ export interface PipelineColumn {
   status: CrmStatus;
   label: string;
   cards: PipelineCard[];
-}
-
-export interface BulkOutreachRecipient {
-  lead_id: string;
-  draft_id: string;
-  org_name: string;
-  business_email: string;
-  draft_text: string;
-}
-
-export interface BulkOutreachSkipped {
-  lead_id: string;
-  org_name: string;
-  reason: string;
-}
-
-export interface BulkOutreachPreview {
-  from_address: string;
-  recipients: BulkOutreachRecipient[];
-  skipped: BulkOutreachSkipped[];
-}
-
-export interface BulkOutreachSendResultItem {
-  lead_id: string | null;
-  draft_id: string;
-  org_name: string;
-  outcome: "sent" | "failed";
-  resend_message_id: string | null;
-  error: string | null;
-}
-
-export interface BulkOutreachSendResult {
-  sent_count: number;
-  failed_count: number;
-  results: BulkOutreachSendResultItem[];
 }
 
 export interface PipelineBoard {

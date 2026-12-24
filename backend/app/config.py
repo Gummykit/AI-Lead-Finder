@@ -18,8 +18,25 @@ class Settings(BaseSettings):
     cors_origin_regex: str | None = None
     tavily_api_key: str | None = None
     google_places_api_key: str | None = None
-    resend_api_key: str | None = None
-    resend_from_address: str = "onboarding@resend.dev"
+
+    # LLM used by the outreach agent. Any OpenAI-compatible chat endpoint
+    # works; `llm_provider` just picks a default base URL (see app/llm/client.py).
+    llm_provider: str = "gemini"
+    llm_model: str = "gemini-3.8-flash"
+    llm_api_key: str | None = None
+    gemini_api_key: str | None = None  # alias for llm_api_key when provider is gemini
+    llm_base_url: str | None = None
+    # Optional second model on the same provider, used for the rest of a job
+    # when the main one stays overloaded or out of quota.
+    llm_fallback_model: str | None = None
+
+    # Sign-up is invite-only: with a code set, registering requires it. With
+    # no code set, only the very first account can be created.
+    signup_invite_code: str | None = None
+
+    @property
+    def llm_key(self) -> str | None:
+        return self.llm_api_key or (self.gemini_api_key if self.llm_provider == "gemini" else None)
 
     @model_validator(mode="after")
     def _derive_driver_urls_from_bare_postgres_url(self) -> "Settings":

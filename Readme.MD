@@ -19,19 +19,56 @@ design.
     triggered by `TAVILY_API_KEY`. Real web search results (real event names, URLs,
     descriptions). Tavily doesn't return coordinates/phone/email, so those stay `null` rather
     than fabricated.
-  - If an API call fails, that search strategy falls back to the mock generator rather than
-    failing the whole mission. Without the relevant key configured, that lead type stays
-    fully mocked.
-- **Still mocked**: everything the pipeline does downstream of discovery — Search Planner
-  (query generation), Deduplication, Qualification, Scoring, Research, Outreach — runs against
-  seeded generator functions rather than real Claude calls, even when discovery itself is
-  live. See `backend/app/mock_data/`. Every discovery source (mock or real) implements the
-  same `DiscoverySource` protocol interface from `docs/ARCHITECTURE.md`, so adding another
-  real integration later is a class swap, not a rewrite.
+  - If a live search call fails, that search is skipped and counted in the run's
+    `failed_searches` stat; if every search fails, the run fails. Mock results are never mixed
+    into a live run. Without the relevant key configured, that lead type stays fully mocked,
+    and every mock lead is flagged `is_mock` (shown as "Demo data") and blocked from outreach.
+- **Real outreach drafting, when a model key is configured** (`backend/app/outreach/`,
+  `backend/app/llm/`): for a saved vendor or organization lead, "Prepare outreach" reads up to
+  five pages of the organization's own website, picks a contact address that is literally
+  published there (never guessed), researches the organization with an LLM, and drafts a first
+  email plus two follow-ups. Every research claim must carry a quote found on a fetched page,
+  and drafts are checked for placeholders, links, length and unsupported claims. **Nothing is
+  sent**: drafts are shown for review on the Outreach page. Enter sender details under
+  Settings first.
+- **Still mocked**: Search Planner (query generation), Deduplication, Qualification and
+  Scoring run against seeded generator functions rather than model calls, even when discovery
+  itself is live, and the research shown before outreach is prepared is a template. See
+  `backend/app/mock_data/`. Every discovery source (mock or real) implements the same
+  `DiscoverySource` protocol interface from `docs/ARCHITECTURE.md`, so adding another real
+  integration later is a class swap, not a rewrite.
 
 Set `GOOGLE_PLACES_API_KEY` and/or `TAVILY_API_KEY` in `backend/.env` (or the
 `docker-compose.yml` backend environment) to enable real discovery. Leave either blank to
 keep that lead type mocked.
+
+### The AI model
+
+The outreach agent talks to any OpenAI-compatible chat endpoint, chosen by settings alone:
+
+```
+LLM_PROVIDER=gemini          # gemini | groq | openrouter | ollama, or set LLM_BASE_URL
+LLM_MODEL=gemini-3.8-flash
+GEMINI_API_KEY=...           # LLM_API_KEY for the other providers
+```
+
+A Gemini key from [aistudio.google.com](https://aistudio.google.com) has a free tier. On that
+tier Google may use prompts to improve its products and reviewers may read them, so it suits
+the current phase (public website text plus your own sender details) but not later phases that
+process replies from real people. Each lead takes three model calls, or five when the first
+draft needs a rewrite.
+
+### Sign-up is invite-only
+
+Every account can spend the shared model quota, so registration is closed by default: set
+`SIGNUP_INVITE_CODE` and share it with people you want to let in. With no code set, only the
+very first account can be created.
+
+### Tests
+
+```bash
+cd backend && pip install -e ".[dev]" && python -m pytest
+```
 
 ## Running locally
 
@@ -67,12 +104,11 @@ worker. See "No Celery/Redis — why" below for what this trades off.
    `leadfinder-frontend`).
 3. Before the first deploy completes successfully, set the `sync: false` env vars in the
    Render dashboard for `leadfinder-backend`: `GOOGLE_PLACES_API_KEY`, `TAVILY_API_KEY`,
-   `RESEND_API_KEY`, `RESEND_FROM_ADDRESS`. `DATABASE_URL`, `SYNC_DATABASE_URL`, and
+   `GEMINI_API_KEY`, `SIGNUP_INVITE_CODE`. `DATABASE_URL`, `SYNC_DATABASE_URL`, and
    `JWT_SECRET` are wired up automatically from the managed database.
-4. `RESEND_FROM_ADDRESS` should be a real address on a domain you've verified in Resend
-   (resend.com/domains) — the default `onboarding@resend.dev` test address only delivers to
-   the Resend account owner's own inbox. Moot for now: bulk-send is disabled in the UI
-   (`BULK_SEND_ENABLED = false` in `frontend/src/pages/CrmPipeline.tsx`) until this is set.
+4. Render's free Postgres expires 30 days after creation and has no backups. That is fine for
+   a demo, but move to a plan that keeps data before any real outreach is sent, because the
+   do-not-contact list will live in this database.
 5. The frontend and backend URLs in `render.yaml` (`leadfinder-frontend`/`leadfinder-backend`
    `.onrender.com`) assume you keep the default service names from the blueprint — if you
    rename either service in Render, update `CORS_ORIGINS` on the backend and `VITE_API_URL`

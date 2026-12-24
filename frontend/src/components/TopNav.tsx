@@ -1,3 +1,4 @@
+import { useEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { useAuth } from "../hooks/useAuth";
 
@@ -10,76 +11,90 @@ function initialsOf(name: string): string {
     .join("");
 }
 
-export function TopNav({ active }: { active: "discover" | "pipeline" }) {
-  const { user, logout } = useAuth();
+type NavKey = "discover" | "pipeline" | "outreach" | "settings";
 
-  const pillStyle = (isActive: boolean): React.CSSProperties => ({
-    padding: "7px 14px",
-    borderRadius: 7,
-    fontSize: 13.5,
-    fontWeight: 600,
-    color: isActive ? "var(--accent)" : "var(--text-soft)",
-    background: isActive ? "var(--accent-soft)" : "transparent",
-    cursor: "pointer",
-  });
+const LINKS: { key: NavKey; to: string; label: string }[] = [
+  { key: "discover", to: "/", label: "Discover" },
+  { key: "pipeline", to: "/pipeline", label: "Pipeline" },
+  { key: "outreach", to: "/outreach", label: "Outreach" },
+  { key: "settings", to: "/settings", label: "Settings" },
+];
+
+export function TopNav({ active }: { active: NavKey }) {
+  const { user, logout } = useAuth();
+  const [menuOpen, setMenuOpen] = useState(false);
+  const menuRef = useRef<HTMLDivElement>(null);
+
+  // Close the account menu on an outside click or Escape.
+  useEffect(() => {
+    if (!menuOpen) return;
+    const onPointer = (e: MouseEvent) => {
+      if (menuRef.current && !menuRef.current.contains(e.target as Node)) setMenuOpen(false);
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setMenuOpen(false);
+    };
+    document.addEventListener("mousedown", onPointer);
+    document.addEventListener("keydown", onKey);
+    return () => {
+      document.removeEventListener("mousedown", onPointer);
+      document.removeEventListener("keydown", onKey);
+    };
+  }, [menuOpen]);
 
   return (
-    <div
-      style={{
-        height: 60,
-        flexShrink: 0,
-        display: "flex",
-        alignItems: "center",
-        justifyContent: "space-between",
-        padding: "0 28px",
-        borderBottom: "1px solid var(--border)",
-        background: "var(--surface)",
-      }}
-    >
-      <Link to="/" style={{ display: "flex", alignItems: "center", gap: 10, color: "var(--text)" }}>
-        <svg width="22" height="22" viewBox="0 0 24 24" fill="none">
-          <circle cx="12" cy="12" r="9" stroke="var(--accent)" strokeWidth="1.8" />
-          <path
-            d="M12 7v5l3.5 2"
-            stroke="var(--accent)"
-            strokeWidth="1.8"
-            strokeLinecap="round"
-            strokeLinejoin="round"
-          />
-        </svg>
-        <div style={{ fontWeight: 800, fontSize: 15, letterSpacing: "-0.01em" }}>Opportunity Finder</div>
+    <header className="topnav">
+      <Link to="/" className="topnav-brand" aria-label="Opportunity Finder home">
+        <span className="topnav-mark">
+          <svg width="17" height="17" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+            <circle cx="11" cy="11" r="6.5" stroke="white" strokeWidth="2.2" />
+            <path d="M20 20l-4.2-4.2" stroke="white" strokeWidth="2.2" strokeLinecap="round" />
+          </svg>
+        </span>
+        <span className="topnav-name">Opportunity Finder</span>
       </Link>
 
-      <div style={{ display: "flex", alignItems: "center", gap: 4 }}>
-        <Link to="/" style={pillStyle(active === "discover")}>
-          Discover
-        </Link>
-        <Link to="/pipeline" style={pillStyle(active === "pipeline")}>
-          Pipeline
-        </Link>
-      </div>
+      <nav className="topnav-links" aria-label="Main">
+        {LINKS.map((link) => (
+          <Link
+            key={link.key}
+            to={link.to}
+            className={`nav-pill${active === link.key ? " active" : ""}`}
+            aria-current={active === link.key ? "page" : undefined}
+          >
+            {link.label}
+          </Link>
+        ))}
+      </nav>
 
-      <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
-        <div
-          onClick={logout}
-          title={user ? `${user.display_name} (${user.email}) — click to log out` : undefined}
-          style={{
-            width: 30,
-            height: 30,
-            borderRadius: "50%",
-            background: "var(--accent)",
-            color: "white",
-            display: "flex",
-            alignItems: "center",
-            justifyContent: "center",
-            fontSize: 12,
-            fontWeight: 700,
-            cursor: "pointer",
-          }}
+      <div ref={menuRef} style={{ position: "relative", display: "flex", alignItems: "center" }}>
+        <button
+          type="button"
+          className="avatar-button"
+          onClick={() => setMenuOpen((v) => !v)}
+          aria-haspopup="menu"
+          aria-expanded={menuOpen}
+          aria-label="Account menu"
         >
           {user ? initialsOf(user.display_name) : "?"}
-        </div>
+        </button>
+        {menuOpen && (
+          <div className="account-menu" role="menu">
+            {user && (
+              <div style={{ padding: "8px 10px 10px 10px", borderBottom: "1px solid var(--border)", marginBottom: 6 }}>
+                <div style={{ fontSize: 13, fontWeight: 700, color: "var(--text)" }}>{user.display_name}</div>
+                <div style={{ fontSize: 12, color: "var(--text-faint)", marginTop: 2, overflowWrap: "anywhere" }}>{user.email}</div>
+              </div>
+            )}
+            <Link to="/settings" role="menuitem" className="account-menu-item" onClick={() => setMenuOpen(false)}>
+              Settings
+            </Link>
+            <button type="button" role="menuitem" className="account-menu-item" onClick={logout}>
+              Log out
+            </button>
+          </div>
+        )}
       </div>
-    </div>
+    </header>
   );
 }

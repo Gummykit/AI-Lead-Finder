@@ -29,9 +29,13 @@ services:
         sync: false
       - key: TAVILY_API_KEY
         sync: false
-      - key: RESEND_API_KEY
+      - key: LLM_PROVIDER
+        value: gemini
+      - key: LLM_MODEL
+        value: gemini-3.8-flash
+      - key: GEMINI_API_KEY
         sync: false
-      - key: RESEND_FROM_ADDRESS
+      - key: SIGNUP_INVITE_CODE
         sync: false
 
   - type: web

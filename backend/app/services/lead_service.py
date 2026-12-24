@@ -1,5 +1,5 @@
 from app.models.lead import Lead, LeadScore
-from app.models.research import OutreachDraft, ResearchNote
+from app.models.research import ResearchNote
 
 
 def _as_url(website: str | None) -> str | None:
@@ -42,20 +42,4 @@ def build_research_note(lead: Lead, score: LeadScore | None) -> ResearchNote:
         potential_relationship=lead.relationship_type or lead.org_type,
         evidence=evidence,
         suggested_pitch=pitch,
-    )
-
-
-def build_outreach_draft(lead: Lead) -> OutreachDraft:
-    body = (
-        f"Hi {lead.org_name} team,\n\n"
-        f"We came across {lead.org_name} while researching {lead.industry_category or 'local'} "
-        f"businesses near your area and think there could be a strong fit for a partnership. "
-        f"Would you be open to a short call this week to explore it?\n\n"
-        f"Best,\n[Your name]"
-    )
-    return OutreachDraft(
-        lead_id=lead.id,
-        channel="email",
-        draft_text=body,
-        status="draft",
     )

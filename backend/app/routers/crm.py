@@ -27,6 +27,7 @@ COLUMN_LABELS = {
     "saved": "Saved",
     "contacted": "Contacted",
     "responded": "Responded",
+    "interested": "Interested",
     "negotiating": "Negotiating",
     "onboarded": "Onboarded",
 }

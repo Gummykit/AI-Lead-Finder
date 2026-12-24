@@ -4,8 +4,10 @@ import { CrmPipeline } from "./pages/CrmPipeline";
 import { LeadDetail } from "./pages/LeadDetail";
 import { Login } from "./pages/Login";
 import { MissionForm } from "./pages/MissionForm";
+import { Outreach } from "./pages/Outreach";
 import { Register } from "./pages/Register";
 import { ResultsDashboard } from "./pages/ResultsDashboard";
+import { Settings } from "./pages/Settings";
 
 function ProtectedRoute({ children }: { children: React.ReactNode }) {
   const { user, loading } = useAuth();
@@ -48,6 +50,22 @@ export function App() {
         element={
           <ProtectedRoute>
             <CrmPipeline />
+          </ProtectedRoute>
+        }
+      />
+      <Route
+        path="/outreach"
+        element={
+          <ProtectedRoute>
+            <Outreach />
+          </ProtectedRoute>
+        }
+      />
+      <Route
+        path="/settings"
+        element={
+          <ProtectedRoute>
+            <Settings />
           </ProtectedRoute>
         }
       />
