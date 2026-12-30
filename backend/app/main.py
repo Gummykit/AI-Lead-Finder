@@ -2,7 +2,7 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
 from app.config import settings
-from app.routers import auth, crm, leads, missions, outreach
+from app.routers import auth, crm, leads, missions, outreach, outreach_sending
 
 app = FastAPI(title="AI Local Opportunity Finder API")
 
@@ -20,6 +20,7 @@ app.include_router(missions.router)
 app.include_router(leads.router)
 app.include_router(crm.router)
 app.include_router(outreach.router)
+app.include_router(outreach_sending.router)
 
 
 @app.get("/health")

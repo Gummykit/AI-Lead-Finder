@@ -169,9 +169,28 @@ export interface OutreachStatus {
   llm_provider: string;
   llm_model: string;
   sender_profile_complete: boolean;
+  // Sending
+  sending_enabled: boolean;
+  mailbox_connected: boolean;
+  mailbox_paused: boolean;
+  daily_limit: number;
+  sent_today: number;
+  in_send_window: boolean;
+  unsubscribe_links: boolean;
 }
 
-export type SequenceStatus = "preparing" | "ready" | "no_contact" | "needs_info" | "duplicate" | "failed";
+export type SequenceStatus =
+  | "preparing"
+  | "ready"
+  | "approved"
+  | "rejected"
+  | "stopped"
+  | "no_contact"
+  | "needs_info"
+  | "duplicate"
+  | "failed";
+
+export type MessageStatus = "draft" | "approved" | "sending" | "sent" | "unclear" | "failed" | "cancelled";
 
 export type OutreachStep = 1 | 2 | 3;
 
@@ -186,8 +205,13 @@ export interface OutreachMessage {
   step: OutreachStep;
   subject: string;
   body: string;
-  // body plus the sign-off, postal address and opt-out line, as it would be sent.
+  // body plus the sign-off, postal address and opt-out line, as it would be
+  // sent; for a sent email, exactly what went out.
   full_text: string;
+  status: MessageStatus;
+  sent_at: string | null;
+  to_email: string | null;
+  send_error: string | null;
 }
 
 export interface OutreachProblem {
@@ -208,8 +232,64 @@ export interface OutreachSequence {
   problems: OutreachProblem[];
   llm_model: string | null;
   llm_calls: number;
+  approved_at: string | null;
+  // For an approved sequence whose first email hasn't gone out: why it is waiting.
+  hold_reason: string | null;
   created_at: string;
   updated_at: string;
+}
+
+export interface MessageEditInput {
+  // Only the first email's subject can be changed; follow-ups reply to it.
+  subject?: string;
+  body: string;
+}
+
+export interface MailboxInput {
+  email: string;
+  smtp_host: string;
+  smtp_port: number;
+  // Empty means "same as the email address".
+  smtp_username: string;
+  // Empty when updating keeps the stored password.
+  password: string;
+  daily_limit: number;
+  timezone: string;
+  paused: boolean;
+}
+
+export interface Mailbox {
+  connected: boolean;
+  email: string;
+  smtp_host: string;
+  smtp_port: number;
+  smtp_username: string;
+  daily_limit: number;
+  timezone: string;
+  paused: boolean;
+  last_error: string | null;
+  verified_at: string | null;
+}
+
+export interface Suppression {
+  id: string;
+  kind: "email" | "domain";
+  value: string;
+  reason: "manual" | "unsubscribe" | "bounce";
+  note: string | null;
+  created_at: string;
+}
+
+export interface SendHeld {
+  lead_id: string;
+  org_name: string;
+  reason: string;
+}
+
+export interface SendPlan {
+  // First emails a send run would send right now, and the ones it holds back.
+  will_send: number;
+  held: SendHeld[];
 }
 
 export interface PrepareSkipped {

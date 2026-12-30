@@ -34,6 +34,24 @@ class Settings(BaseSettings):
     # no code set, only the very first account can be created.
     signup_invite_code: str | None = None
 
+    # --- Sending outreach email (phase 2) ---
+    # Master switch. While false, nothing is ever sent to an organization,
+    # whatever has been approved. Test emails to your own mailbox still work.
+    outreach_sending_enabled: bool = False
+    # Encrypts stored mailbox passwords. Falls back to JWT_SECRET when unset.
+    mailbox_secret_key: str | None = None
+    # Public address of this API, used for unsubscribe links in emails.
+    # Render sets RENDER_EXTERNAL_URL on its own.
+    public_api_url: str | None = None
+    render_external_url: str | None = None
+    # Shared secret for the scheduled "send what is due" call (POST /outreach/run-due).
+    outreach_run_token: str | None = None
+
+    @property
+    def public_url(self) -> str | None:
+        url = self.public_api_url or self.render_external_url
+        return url.rstrip("/") if url else None
+
     @property
     def llm_key(self) -> str | None:
         return self.llm_api_key or (self.gemini_api_key if self.llm_provider == "gemini" else None)

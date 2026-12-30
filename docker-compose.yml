@@ -33,6 +33,10 @@ services:
       GEMINI_API_KEY: ${GEMINI_API_KEY:-}
       LLM_API_KEY: ${LLM_API_KEY:-}
       SIGNUP_INVITE_CODE: ${SIGNUP_INVITE_CODE:-}
+      OUTREACH_SENDING_ENABLED: ${OUTREACH_SENDING_ENABLED:-false}
+      MAILBOX_SECRET_KEY: ${MAILBOX_SECRET_KEY:-}
+      PUBLIC_API_URL: ${PUBLIC_API_URL:-http://localhost:8000}
+      OUTREACH_RUN_TOKEN: ${OUTREACH_RUN_TOKEN:-}
     ports:
       - "8000:8000"
     command: ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000"]

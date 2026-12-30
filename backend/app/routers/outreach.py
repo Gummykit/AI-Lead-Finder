@@ -1,24 +1,27 @@
-"""Outreach agent, phase 1: sender profile, and preparing a contact,
-research and a draft email sequence for saved leads. Nothing here sends
-email; drafts are for review only.
+"""Outreach agent: sender profile, and preparing a contact, research and a
+draft email sequence for saved leads. Nothing here sends email; approving
+and sending live in outreach_sending.py.
 """
+import secrets
 import uuid
 from datetime import datetime, timedelta, timezone
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, status
+from fastapi.concurrency import run_in_threadpool
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import settings
-from app.db import get_db
+from app.db import get_db, get_sync_db
 from app.deps import get_current_user
 from app.llm.client import llm_configured
 from app.models.crm import CrmLeadState
 from app.models.lead import Lead
 from app.models.mission import Mission, MissionRun
-from app.models.outreach import Contact, OutreachMessage, OutreachSequence, SenderProfile
+from app.models.outreach import Contact, Mailbox, OutreachMessage, OutreachSequence, SenderProfile
 from app.models.user import User
 from app.outreach.pipeline import render_footer
+from app.outreach.sending import in_send_window, unsubscribe_url
 from app.routers.leads import _get_owned_lead
 from app.schemas.outreach import (
     ContactOut,
@@ -32,6 +35,7 @@ from app.schemas.outreach import (
     SequenceOut,
 )
 from app.tasks.outreach_tasks import prepare_outreach, sender_facts
+from app.tasks.send_tasks import mailbox_usable, plan, profile_complete, sent_today
 
 router = APIRouter(tags=["outreach"])
 
@@ -39,11 +43,6 @@ router = APIRouter(tags=["outreach"])
 # restarted or went to sleep mid-job) and may be started again.
 STALE_AFTER = timedelta(minutes=10)
 MAX_BATCH = 20
-REQUIRED_PROFILE_FIELDS = ("sender_name", "company", "offer", "call_to_action", "postal_address")
-
-
-def profile_complete(profile: SenderProfile | None) -> bool:
-    return profile is not None and all(getattr(profile, name).strip() for name in REQUIRED_PROFILE_FIELDS)
 
 
 def _profile_out(profile: SenderProfile | None) -> SenderProfileOut:
@@ -73,8 +72,25 @@ def _is_running(sequence: OutreachSequence) -> bool:
     return sequence.status == "preparing" and datetime.now(timezone.utc) - sequence.updated_at < STALE_AFTER
 
 
+def _hold_reasons_sync(owner_id: uuid.UUID) -> dict[uuid.UUID, str]:
+    db = get_sync_db()
+    try:
+        return {d.sequence.id: d.reason for d in plan(db, owner_id, datetime.now(timezone.utc)) if d.reason}
+    finally:
+        db.close()
+
+
+async def hold_reasons(owner_id: uuid.UUID) -> dict[uuid.UUID, str]:
+    """For approved sequences still waiting to send: why each is waiting."""
+    return await run_in_threadpool(_hold_reasons_sync, owner_id)
+
+
 async def _sequence_out(
-    db: AsyncSession, sequence: OutreachSequence, lead: Lead, profile: SenderProfile | None
+    db: AsyncSession,
+    sequence: OutreachSequence,
+    lead: Lead,
+    profile: SenderProfile | None,
+    holds: dict[uuid.UUID, str] | None = None,
 ) -> SequenceOut:
     contacts = (
         await db.execute(
@@ -86,7 +102,9 @@ async def _sequence_out(
             select(OutreachMessage).where(OutreachMessage.sequence_id == sequence.id).order_by(OutreachMessage.step)
         )
     ).scalars().all()
-    footer = render_footer(sender_facts(profile)) if profile_complete(profile) else ""
+    footer = (
+        render_footer(sender_facts(profile), unsubscribe_url(sequence.unsubscribe_token)) if profile_complete(profile) else ""
+    )
     return SequenceOut(
         id=sequence.id,
         lead_id=lead.id,
@@ -101,13 +119,19 @@ async def _sequence_out(
                 step=m.step,
                 subject=m.subject,
                 body=m.body,
-                full_text=f"{m.body}\n\n{footer}" if footer else m.body,
+                full_text=m.sent_text or (f"{m.body}\n\n{footer}" if footer else m.body),
+                status=m.status,
+                sent_at=m.sent_at,
+                to_email=m.to_email,
+                send_error=m.send_error,
             )
             for m in messages
         ],
         problems=[ProblemOut(**p) for p in (sequence.problems or [])],
         llm_model=sequence.llm_model,
         llm_calls=sequence.llm_calls,
+        approved_at=sequence.approved_at,
+        hold_reason=(holds or {}).get(sequence.id),
         created_at=sequence.created_at,
         updated_at=sequence.updated_at,
     )
@@ -126,17 +150,32 @@ def _require_ready_to_prepare(profile: SenderProfile | None) -> None:
         )
 
 
+# Preparing again throws the drafts away, so it is refused once a sequence
+# is approved (withdraw first) or has ended after sending began.
+LOCKED_STATUSES = {
+    "approved": "This outreach is approved. Withdraw the approval before preparing it again.",
+    "stopped": "This outreach has ended and can't be prepared again.",
+}
+
+
 async def _start_sequence(db: AsyncSession, lead: Lead, user: User) -> OutreachSequence | None:
     """Creates or resets the lead's sequence to 'preparing'. Returns None
     if one is already being prepared."""
     result = await db.execute(select(OutreachSequence).where(OutreachSequence.lead_id == lead.id))
     sequence = result.scalar_one_or_none()
     if sequence is None:
-        sequence = OutreachSequence(lead_id=lead.id, owner_id=user.id, status="preparing")
+        sequence = OutreachSequence(
+            lead_id=lead.id, owner_id=user.id, status="preparing", unsubscribe_token=secrets.token_urlsafe(24)
+        )
         db.add(sequence)
     elif _is_running(sequence):
         return None
+    elif sequence.status in LOCKED_STATUSES:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=LOCKED_STATUSES[sequence.status])
     else:
+        sequence.unsubscribe_token = sequence.unsubscribe_token or secrets.token_urlsafe(24)
+        sequence.approved_at = None
+        sequence.approved_by = None
         sequence.status = "preparing"
         sequence.reason = None
         sequence.problems = []
@@ -170,11 +209,28 @@ async def put_sender_profile(
 
 @router.get("/outreach/status", response_model=OutreachStatusOut)
 async def outreach_status(db: AsyncSession = Depends(get_db), current_user: User = Depends(get_current_user)):
+    mailbox = await db.get(Mailbox, current_user.id)
+    now = datetime.now(timezone.utc)
+
+    def count_sent() -> int:
+        sync_db = get_sync_db()
+        try:
+            return sent_today(sync_db, current_user.id, sync_db.get(Mailbox, current_user.id), now)
+        finally:
+            sync_db.close()
+
     return OutreachStatusOut(
         llm_configured=llm_configured(),
         llm_provider=settings.llm_provider,
         llm_model=settings.llm_model,
         sender_profile_complete=profile_complete(await db.get(SenderProfile, current_user.id)),
+        sending_enabled=settings.outreach_sending_enabled,
+        mailbox_connected=mailbox_usable(mailbox),
+        mailbox_paused=bool(mailbox and mailbox.paused),
+        daily_limit=mailbox.daily_limit if mailbox else 0,
+        sent_today=await run_in_threadpool(count_sent),
+        in_send_window=in_send_window(now, mailbox.timezone if mailbox else None),
+        unsubscribe_links=settings.public_url is not None,
     )
 
 
@@ -212,7 +268,9 @@ async def get_lead_outreach(
     sequence = result.scalar_one_or_none()
     if sequence is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="No outreach has been prepared for this lead")
-    return await _sequence_out(db, sequence, lead, await db.get(SenderProfile, current_user.id))
+    return await _sequence_out(
+        db, sequence, lead, await db.get(SenderProfile, current_user.id), await hold_reasons(current_user.id)
+    )
 
 
 @router.get("/outreach/sequences", response_model=list[SequenceOut])
@@ -224,7 +282,8 @@ async def list_sequences(db: AsyncSession = Depends(get_db), current_user: User 
         .order_by(OutreachSequence.updated_at.desc())
     )
     profile = await db.get(SenderProfile, current_user.id)
-    return [await _sequence_out(db, sequence, lead, profile) for sequence, lead in result.all()]
+    holds = await hold_reasons(current_user.id)
+    return [await _sequence_out(db, sequence, lead, profile, holds) for sequence, lead in result.all()]
 
 
 @router.post("/outreach/prepare-saved", response_model=PrepareSavedResult, status_code=status.HTTP_202_ACCEPTED)

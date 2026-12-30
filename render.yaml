@@ -37,6 +37,15 @@ services:
         sync: false
       - key: SIGNUP_INVITE_CODE
         sync: false
+      # Sending stays off until you change this to "true" in the dashboard.
+      # Note: the free plan blocks outbound SMTP (ports 465/587), so sending
+      # needs a paid instance type for this service.
+      - key: OUTREACH_SENDING_ENABLED
+        value: "false"
+      - key: MAILBOX_SECRET_KEY
+        generateValue: true
+      - key: OUTREACH_RUN_TOKEN
+        generateValue: true
 
   - type: web
     name: leadfinder-frontend

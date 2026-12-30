@@ -3,7 +3,14 @@ import { useEffect, useRef } from "react";
 import { useNavigate, useParams } from "react-router-dom";
 import { api, ApiError } from "../api/client";
 import type { LeadDetail as LeadDetailType, OutreachSequence } from "../api/types";
-import { ExternalLink, isSequenceRunning, primaryContact, SequenceDetail, SequenceStatusBadge } from "../components/SequenceDetail";
+import {
+  ExternalLink,
+  isSequenceInFlux,
+  isSequenceRunning,
+  primaryContact,
+  SequenceDetail,
+  SequenceStatusBadge,
+} from "../components/SequenceDetail";
 import { StarRating } from "../components/StarRating";
 import { TopNav } from "../components/TopNav";
 import { priorityLabel, scoreColor, scoreSoftColor } from "../lib/scoring";
@@ -61,7 +68,7 @@ export function LeadDetail() {
     },
     enabled: !!leadId,
     retry: false,
-    refetchInterval: (query) => (query.state.data && isSequenceRunning(query.state.data) ? 3000 : false),
+    refetchInterval: (query) => (query.state.data && isSequenceInFlux(query.state.data) ? 3000 : false),
   });
 
   const prepareMutation = useMutation<OutreachSequence, ApiError>({
@@ -98,7 +105,11 @@ export function LeadDetail() {
     ? "Demo data, not a real organization"
     : !lead.crm_status
       ? "Save this lead to the pipeline first"
-      : undefined;
+      : sequence?.status === "approved"
+        ? "Withdraw the approval to prepare again"
+        : sequence?.status === "stopped"
+          ? "This outreach has ended and can't be prepared again"
+          : undefined;
   const prepareDisabled = preparing || !!prepareBlockedReason;
 
   return (
@@ -235,10 +246,10 @@ export function LeadDetail() {
             <Card>
               <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 10, marginBottom: 6 }}>
                 <div style={{ fontSize: 15, fontWeight: 800, letterSpacing: "-0.01em", color: "var(--text)" }}>Outreach</div>
-                <SequenceStatusBadge status={sequence.status} />
+                <SequenceStatusBadge sequence={sequence} />
               </div>
               <div style={{ fontSize: 12.5, color: "var(--text-faint)", marginBottom: 16, lineHeight: 1.5 }}>
-                {sequence.reason || "Drafts for review. Nothing is sent yet."}
+                {sequence.reason || (sequence.status === "ready" ? "Drafts for review. Nothing is sent until you approve them." : "")}
               </div>
               <SequenceDetail sequence={sequence} />
             </Card>

@@ -23,7 +23,7 @@ from app.outreach.web import SiteReader, bare_host, is_platform_host, normalize_
 
 logger = logging.getLogger(__name__)
 
-ACTIVE_STATUSES = ("preparing", "ready")
+ACTIVE_STATUSES = ("preparing", "ready", "approved")
 
 
 def org_key_for(website: str | None) -> str | None:
@@ -79,7 +79,7 @@ def _earlier_sequence_for_same_org(db, sequence: OutreachSequence, org_key: str 
     for other in candidates:
         # Two leads for one organization queued together would otherwise
         # each see the other as "already preparing" and both give way.
-        if other.status == "ready" or (other.created_at, str(other.id)) < (sequence.created_at, str(sequence.id)):
+        if other.status in ("ready", "approved") or (other.created_at, str(other.id)) < (sequence.created_at, str(sequence.id)):
             return other
     return None
 

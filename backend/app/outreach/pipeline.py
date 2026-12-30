@@ -385,11 +385,28 @@ def prepare(lead: LeadFacts, sender: SenderFacts, reader: Reader, llm: JsonModel
     return PrepareResult(status="ready", research=research, messages=messages, problems=problems, **base)
 
 
-def render_footer(sender: SenderFacts) -> str:
+def render_footer(sender: SenderFacts, unsubscribe_url: str | None = None) -> str:
     """The sign-off and legally required lines appended to every email:
     who is writing, a physical postal address, and how to opt out."""
     sign_off = sender.signature.strip() or f"Best,\n{sender.sender_name}\n{sender.company}"
-    return (
+    footer = (
         f"{sign_off}\n\n--\n{sender.company}, {sender.postal_address}\n"
         'If you\'d rather not hear from me, reply "no thanks" and I won\'t email again.'
     )
+    if unsubscribe_url:
+        footer += f"\nOr unsubscribe here: {unsubscribe_url}"
+    return footer
+
+
+def blocking_problems(messages: list[DraftMessage]) -> list[Problem]:
+    """Problems that stop an email from being approved at all: text that is
+    visibly unfinished. Everything else is the reviewer's call."""
+    problems: list[Problem] = []
+    for message in messages:
+        if not message.subject.strip():
+            problems.append(Problem(message.step, "The subject line is empty."))
+        if not message.body.strip():
+            problems.append(Problem(message.step, "The email is empty."))
+        if match := PLACEHOLDER_RE.search(f"{message.subject}\n{message.body}"):
+            problems.append(Problem(message.step, f'The email contains a placeholder: "{match.group(0)}".'))
+    return problems

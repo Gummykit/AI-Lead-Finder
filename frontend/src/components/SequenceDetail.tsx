@@ -1,8 +1,23 @@
-import type { OutreachContact, OutreachSequence, OutreachStep, SequenceStatus } from "../api/types";
+import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { useId, useState } from "react";
+import { api, ApiError } from "../api/client";
+import type {
+  MessageEditInput,
+  MessageStatus,
+  OutreachContact,
+  OutreachMessage,
+  OutreachSequence,
+  OutreachStep,
+  SequenceStatus,
+} from "../api/types";
+import { inputStyle } from "./formStyles";
 
 export const SEQUENCE_STATUS_LABELS: Record<SequenceStatus, string> = {
   preparing: "Preparing…",
   ready: "Ready to review",
+  approved: "Approved",
+  rejected: "Rejected",
+  stopped: "Stopped",
   no_contact: "No email found",
   needs_info: "Not enough information",
   duplicate: "Duplicate",
@@ -21,9 +36,28 @@ const STEPS: OutreachStep[] = [1, 2, 3];
 // long as interrupted and lets it be started again (STALE_AFTER in the router).
 const STALE_AFTER_MS = 10 * 60 * 1000;
 
-/** True while the server is still working on this sequence. */
+/** True while the server is still preparing this sequence. */
 export function isSequenceRunning(sequence: OutreachSequence): boolean {
   return sequence.status === "preparing" && Date.now() - new Date(sequence.updated_at).getTime() < STALE_AFTER_MS;
+}
+
+/** The first email: the only one that is sent in this phase. */
+export function firstMessage(sequence: OutreachSequence): OutreachMessage | undefined {
+  return sequence.messages.find((m) => m.step === 1);
+}
+
+/** True when the first email has gone out. */
+export function isFirstEmailSent(sequence: OutreachSequence): boolean {
+  return sequence.status === "approved" && firstMessage(sequence)?.status === "sent";
+}
+
+/** True while something is about to change on the server (preparing, an
+ * email mid-send, or an approved first email with nothing holding it back),
+ * so the page should keep checking. */
+export function isSequenceInFlux(sequence: OutreachSequence): boolean {
+  if (isSequenceRunning(sequence)) return true;
+  if (sequence.messages.some((m) => m.status === "sending")) return true;
+  return sequence.status === "approved" && !sequence.hold_reason && firstMessage(sequence)?.status === "approved";
 }
 
 export function primaryContact(sequence: OutreachSequence): OutreachContact | undefined {
@@ -34,20 +68,54 @@ export function contactKindLabel(kind: OutreachContact["kind"]): string {
   return kind === "personal" ? "Personal address" : "Shared inbox";
 }
 
-const BADGE_COLORS: Record<SequenceStatus, { color: string; background: string }> = {
-  preparing: { color: "var(--accent-strong)", background: "var(--accent-soft)" },
-  ready: { color: "var(--good)", background: "var(--good-soft)" },
-  no_contact: { color: "var(--text-soft)", background: "var(--surface-sunken)" },
-  needs_info: { color: "var(--warn-text)", background: "var(--warn-soft)" },
-  duplicate: { color: "var(--text-soft)", background: "var(--surface-sunken)" },
-  failed: { color: "var(--danger)", background: "var(--danger-soft)" },
+type Tone = "accent" | "good" | "warn" | "danger" | "neutral";
+
+const TONE_COLORS: Record<Tone, { color: string; background: string }> = {
+  accent: { color: "var(--accent-strong)", background: "var(--accent-soft)" },
+  good: { color: "var(--good)", background: "var(--good-soft)" },
+  warn: { color: "var(--warn-text)", background: "var(--warn-soft)" },
+  danger: { color: "var(--danger)", background: "var(--danger-soft)" },
+  neutral: { color: "var(--text-soft)", background: "var(--surface-sunken)" },
 };
 
-export function SequenceStatusBadge({ status }: { status: SequenceStatus }) {
+const STATUS_TONES: Record<SequenceStatus, Tone> = {
+  preparing: "accent",
+  ready: "good",
+  approved: "accent",
+  rejected: "neutral",
+  stopped: "neutral",
+  no_contact: "neutral",
+  needs_info: "warn",
+  duplicate: "neutral",
+  failed: "danger",
+};
+
+/** The label and colour for a sequence. An approved sequence is described by
+ * what happened to its first email. */
+function sequenceBadge(sequence: OutreachSequence): { label: string; tone: Tone } {
+  if (sequence.status === "approved") {
+    switch (firstMessage(sequence)?.status) {
+      case "sent":
+        return { label: "First email sent", tone: "good" };
+      case "sending":
+        return { label: "Sending…", tone: "accent" };
+      case "unclear":
+        return { label: "Needs your check", tone: "warn" };
+      case "failed":
+        return { label: "Send failed", tone: "danger" };
+      default:
+        return { label: "Approved · waiting to send", tone: "accent" };
+    }
+  }
+  return { label: SEQUENCE_STATUS_LABELS[sequence.status] ?? sequence.status, tone: STATUS_TONES[sequence.status] ?? "neutral" };
+}
+
+export function SequenceStatusBadge({ sequence }: { sequence: OutreachSequence }) {
+  const { label, tone } = sequenceBadge(sequence);
   return (
     <span
       style={{
-        ...BADGE_COLORS[status],
+        ...TONE_COLORS[tone],
         flexShrink: 0,
         fontSize: 11.5,
         fontWeight: 700,
@@ -56,7 +124,7 @@ export function SequenceStatusBadge({ status }: { status: SequenceStatus }) {
         whiteSpace: "nowrap",
       }}
     >
-      {SEQUENCE_STATUS_LABELS[status]}
+      {label}
     </span>
   );
 }
@@ -87,12 +155,436 @@ function Label({ children }: { children: React.ReactNode }) {
 
 const listStyle: React.CSSProperties = { listStyle: "none", margin: 0, padding: 0, display: "flex", flexDirection: "column", gap: 5 };
 
+const secondaryButtonStyle: React.CSSProperties = {
+  padding: "8px 14px",
+  border: "1px solid var(--border-strong)",
+  borderRadius: 8,
+  background: "var(--surface)",
+  color: "var(--text)",
+  fontSize: 13,
+  fontWeight: 700,
+  cursor: "pointer",
+};
+
+const primaryButtonStyle: React.CSSProperties = {
+  ...secondaryButtonStyle,
+  border: "1px solid transparent",
+  background: "var(--accent)",
+  color: "white",
+  boxShadow: "var(--shadow-sm)",
+};
+
+const dangerButtonStyle: React.CSSProperties = { ...secondaryButtonStyle, color: "var(--danger)" };
+
+const errorStyle: React.CSSProperties = { fontSize: 12.5, color: "var(--danger)", lineHeight: 1.5 };
+const hintStyle: React.CSSProperties = { fontSize: 12, color: "var(--text-faint)", lineHeight: 1.5 };
+
+/** Reloads everything a change to a sequence can affect. Resolves once the
+ * visible lists have been fetched again. */
+function useRefreshOutreach(leadId: string) {
+  const queryClient = useQueryClient();
+  return () =>
+    Promise.all([
+      queryClient.invalidateQueries({ queryKey: ["outreach-sequences"] }),
+      queryClient.invalidateQueries({ queryKey: ["lead-outreach", leadId] }),
+      queryClient.invalidateQueries({ queryKey: ["outreach-status"] }),
+      queryClient.invalidateQueries({ queryKey: ["pipeline"] }),
+      queryClient.invalidateQueries({ queryKey: ["lead", leadId] }),
+    ]);
+}
+
+const UNSENT: MessageStatus[] = ["draft", "approved"];
+
+function shortDate(iso: string): string {
+  return new Date(iso).toLocaleDateString(undefined, { day: "numeric", month: "short", year: "numeric" });
+}
+
+function messageChip(message: OutreachMessage): { label: string; tone: Tone } {
+  switch (message.status) {
+    case "approved":
+      return { label: "Approved", tone: "accent" };
+    case "sending":
+      return { label: "Sending…", tone: "accent" };
+    case "sent": {
+      const when = message.sent_at ? ` ${shortDate(message.sent_at)}` : "";
+      const to = message.to_email ? ` to ${message.to_email}` : "";
+      return { label: `Sent${when}${to}`, tone: "good" };
+    }
+    case "unclear":
+      return { label: "Not confirmed", tone: "warn" };
+    case "failed":
+      return { label: "Failed", tone: "danger" };
+    case "cancelled":
+      return { label: "Cancelled", tone: "neutral" };
+    default:
+      return { label: "Draft", tone: "neutral" };
+  }
+}
+
+/** The sign-off, postal address and opt-out line the server appends: the
+ * full text with the editable body taken off the front. */
+function footerOf(message: OutreachMessage): string {
+  if (!message.full_text.startsWith(message.body)) return "";
+  return message.full_text.slice(message.body.length).replace(/^\s+/, "");
+}
+
+// Mirrors MessageEditIn on the server.
+const SUBJECT_MAX = 200;
+const BODY_MAX = 6000;
+
+function MessageDraft({ sequence, message }: { sequence: OutreachSequence; message: OutreachMessage }) {
+  const refresh = useRefreshOutreach(sequence.lead_id);
+  const fieldId = useId();
+  const [editing, setEditing] = useState(false);
+  const [subject, setSubject] = useState(message.subject);
+  const [body, setBody] = useState(message.body);
+
+  const base = `/outreach/sequences/${sequence.id}/messages/${message.step}`;
+
+  const saveMutation = useMutation<void, ApiError, MessageEditInput>({
+    mutationFn: (payload) => api.patch<void>(base, payload),
+    onSuccess: async () => {
+      await refresh();
+      setEditing(false);
+    },
+  });
+
+  const resolveMutation = useMutation<void, ApiError, "sent" | "not_sent">({
+    mutationFn: (outcome) => api.post<void>(`${base}/resolve`, { outcome }),
+    onSuccess: refresh,
+  });
+
+  const canEdit = (sequence.status === "ready" || sequence.status === "approved") && UNSENT.includes(message.status);
+  const firstStillUnsent = UNSENT.includes(firstMessage(sequence)?.status ?? "draft");
+  const chip = messageChip(message);
+  const footer = footerOf(message);
+
+  const startEditing = () => {
+    setSubject(message.subject);
+    setBody(message.body);
+    saveMutation.reset();
+    setEditing(true);
+  };
+
+  const onSave = (e: React.FormEvent) => {
+    e.preventDefault();
+    saveMutation.mutate(message.step === 1 ? { subject, body } : { body });
+  };
+
+  return (
+    // The first email is open; follow-ups stay folded until asked for.
+    <details className="draft" open={message.step === 1}>
+      <summary>
+        <span
+          style={{
+            ...TONE_COLORS.accent,
+            flexShrink: 0,
+            fontSize: 11,
+            fontWeight: 700,
+            padding: "3px 8px",
+            borderRadius: 10,
+            whiteSpace: "nowrap",
+          }}
+        >
+          {STEP_LABELS[message.step] ?? `Email ${message.step}`}
+        </span>
+        <span
+          style={{
+            ...TONE_COLORS[chip.tone],
+            border: chip.tone === "neutral" ? "1px solid var(--border)" : "1px solid transparent",
+            minWidth: 0,
+            fontSize: 11,
+            fontWeight: 700,
+            padding: "2px 8px",
+            borderRadius: 10,
+            overflowWrap: "anywhere",
+          }}
+        >
+          {chip.label}
+        </span>
+        <span style={{ flex: "1 1 140px", minWidth: 0, fontSize: 13.5, fontWeight: 700, color: "var(--text)", overflowWrap: "anywhere" }}>
+          {message.subject}
+        </span>
+        <svg className="chevron" width="14" height="14" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+          <path d="M6 9l6 6 6-6" stroke="var(--text-faint)" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
+        </svg>
+      </summary>
+
+      <div style={{ padding: "14px 16px", background: "var(--surface)", borderRadius: "0 0 10px 10px", display: "flex", flexDirection: "column", gap: 12 }}>
+        {message.status === "unclear" && (
+          <div style={{ background: "var(--warn-bg)", border: "1px solid var(--warn-border)", borderRadius: 10, padding: "12px 14px" }}>
+            <div style={{ fontSize: 13, color: "var(--text)", lineHeight: 1.5 }}>
+              We couldn't confirm whether this email went out. Check your mailbox's Sent folder.
+            </div>
+            {message.send_error && <div style={{ ...hintStyle, color: "var(--text-soft)", marginTop: 4 }}>{message.send_error}</div>}
+            <div style={{ display: "flex", flexWrap: "wrap", gap: 8, marginTop: 10 }}>
+              <button type="button" disabled={resolveMutation.isPending} onClick={() => resolveMutation.mutate("sent")} style={secondaryButtonStyle}>
+                It was sent
+              </button>
+              <button type="button" disabled={resolveMutation.isPending} onClick={() => resolveMutation.mutate("not_sent")} style={secondaryButtonStyle}>
+                It wasn't sent
+              </button>
+            </div>
+            {resolveMutation.isError && (
+              <div role="alert" style={{ ...errorStyle, marginTop: 8 }}>
+                {resolveMutation.error.message}
+              </div>
+            )}
+          </div>
+        )}
+
+        {message.status !== "unclear" && message.send_error && (
+          <div
+            style={{
+              background: "var(--danger-soft)",
+              border: "1px solid var(--danger-border)",
+              borderRadius: 10,
+              padding: "10px 14px",
+              fontSize: 12.5,
+              lineHeight: 1.5,
+              color: "var(--text)",
+              overflowWrap: "anywhere",
+            }}
+          >
+            {message.send_error}
+          </div>
+        )}
+
+        {editing ? (
+          <form onSubmit={onSave} style={{ display: "flex", flexDirection: "column", gap: 12 }}>
+            {message.step === 1 && (
+              <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+                <label htmlFor={`${fieldId}-subject`} style={{ fontSize: 12.5, fontWeight: 700, color: "var(--text-soft)" }}>
+                  Subject
+                </label>
+                <input
+                  id={`${fieldId}-subject`}
+                  required
+                  maxLength={SUBJECT_MAX}
+                  value={subject}
+                  onChange={(e) => setSubject(e.target.value)}
+                  style={inputStyle}
+                />
+              </div>
+            )}
+            <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+              <label htmlFor={`${fieldId}-body`} style={{ fontSize: 12.5, fontWeight: 700, color: "var(--text-soft)" }}>
+                Email text
+              </label>
+              <textarea
+                id={`${fieldId}-body`}
+                required
+                rows={10}
+                maxLength={BODY_MAX}
+                value={body}
+                onChange={(e) => setBody(e.target.value)}
+                aria-describedby={`${fieldId}-help`}
+                style={{ ...inputStyle, resize: "vertical", lineHeight: 1.6 }}
+              />
+            </div>
+            {footer && (
+              <div>
+                <div style={{ ...hintStyle, marginBottom: 4 }}>Added to the end automatically:</div>
+                <div
+                  style={{
+                    padding: "10px 12px",
+                    background: "var(--surface-sunken)",
+                    border: "1px dashed var(--border-strong)",
+                    borderRadius: 8,
+                    fontSize: 13,
+                    lineHeight: 1.6,
+                    color: "var(--text-faint)",
+                    whiteSpace: "pre-wrap",
+                    overflowWrap: "anywhere",
+                  }}
+                >
+                  {footer}
+                </div>
+              </div>
+            )}
+            <div id={`${fieldId}-help`} style={hintStyle}>
+              {sequence.status === "approved"
+                ? firstStillUnsent
+                  ? "Saving sends these drafts back for approval."
+                  : "After saving, this follow-up needs approving again."
+                : message.step === 1
+                  ? "Follow-ups reply in the same thread, so they keep this subject."
+                  : "Follow-ups reply to the first email, so they keep its subject."}
+            </div>
+            <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: 8 }}>
+              <button type="submit" className="btn-primary" disabled={saveMutation.isPending || !body.trim()} style={primaryButtonStyle}>
+                {saveMutation.isPending ? "Saving…" : "Save"}
+              </button>
+              <button type="button" disabled={saveMutation.isPending} onClick={() => setEditing(false)} style={secondaryButtonStyle}>
+                Cancel
+              </button>
+            </div>
+            {saveMutation.isError && (
+              <div role="alert" style={errorStyle}>
+                Couldn't save: {saveMutation.error.message}
+              </div>
+            )}
+          </form>
+        ) : (
+          <>
+            <div style={{ fontSize: 13.5, lineHeight: 1.65, color: "var(--text-soft)", whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>
+              {message.full_text}
+            </div>
+            {canEdit && (
+              <div>
+                <button type="button" onClick={startEditing} style={secondaryButtonStyle}>
+                  Edit
+                </button>
+              </div>
+            )}
+          </>
+        )}
+      </div>
+    </details>
+  );
+}
+
+type SequenceAction = "approve" | "reject" | "withdraw";
+
+/** Approve, reject, withdraw, stop and test, depending on where the sequence is. */
+function SequenceActions({ sequence }: { sequence: OutreachSequence }) {
+  const refresh = useRefreshOutreach(sequence.lead_id);
+  const base = `/outreach/sequences/${sequence.id}`;
+
+  const actionMutation = useMutation<void, ApiError, SequenceAction>({
+    mutationFn: (action) => api.post<void>(`${base}/${action}`),
+    onSuccess: refresh,
+  });
+
+  const testMutation = useMutation<void, ApiError>({
+    mutationFn: () => api.post<void>(`${base}/send-test`),
+  });
+
+  const run = (action: SequenceAction, confirmText?: string) => {
+    if (confirmText && !window.confirm(confirmText)) return;
+    testMutation.reset();
+    actionMutation.mutate(action);
+  };
+
+  const sendTest = () => {
+    actionMutation.reset();
+    testMutation.mutate();
+  };
+
+  const first = firstMessage(sequence);
+  const busy = actionMutation.isPending;
+  const pendingAction = busy ? actionMutation.variables : undefined;
+  const REJECT_CONFIRM = "Reject these drafts? Nothing will be sent to this organization.";
+
+  const testButton = (
+    <button type="button" disabled={busy || testMutation.isPending} onClick={sendTest} style={secondaryButtonStyle}>
+      {testMutation.isPending ? "Sending test…" : "Send a test to myself"}
+    </button>
+  );
+
+  let content: React.ReactNode = null;
+
+  if (sequence.status === "ready") {
+    content = (
+      <>
+        <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: 8 }}>
+          <button type="button" className="btn-primary" disabled={busy} onClick={() => run("approve")} style={primaryButtonStyle}>
+            {pendingAction === "approve" ? "Approving…" : "Approve"}
+          </button>
+          <button type="button" disabled={busy} onClick={() => run("reject", REJECT_CONFIRM)} style={dangerButtonStyle}>
+            {pendingAction === "reject" ? "Rejecting…" : "Reject"}
+          </button>
+          {testButton}
+        </div>
+        <div style={hintStyle}>Approving covers the first email and both follow-ups. Only the first email is sent for now.</div>
+      </>
+    );
+  } else if (sequence.status === "approved" && first?.status === "sent") {
+    const needsApproval = sequence.messages.some((m) => m.status === "draft");
+    content = (
+      <>
+        {needsApproval && <div style={{ fontSize: 13, color: "var(--text-soft)", lineHeight: 1.5 }}>An edited follow-up needs approving again.</div>}
+        <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: 8 }}>
+          {needsApproval && (
+            <button type="button" className="btn-primary" disabled={busy} onClick={() => run("approve")} style={primaryButtonStyle}>
+              {pendingAction === "approve" ? "Approving…" : "Approve changes"}
+            </button>
+          )}
+          <button
+            type="button"
+            disabled={busy}
+            onClick={() => run("reject", "Stop this outreach? No further emails will be sent.")}
+            style={dangerButtonStyle}
+          >
+            {pendingAction === "reject" ? "Stopping…" : "Stop"}
+          </button>
+        </div>
+      </>
+    );
+  } else if (sequence.status === "approved" && first?.status === "failed") {
+    content = (
+      <>
+        <div style={{ fontSize: 13, color: "var(--text-soft)", lineHeight: 1.5 }}>
+          The first email couldn't be sent. Withdraw the approval to prepare this outreach again, or reject it.
+        </div>
+        <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: 8 }}>
+          <button type="button" disabled={busy} onClick={() => run("withdraw")} style={secondaryButtonStyle}>
+            {pendingAction === "withdraw" ? "Withdrawing…" : "Withdraw approval"}
+          </button>
+          <button type="button" disabled={busy} onClick={() => run("reject", REJECT_CONFIRM)} style={dangerButtonStyle}>
+            {pendingAction === "reject" ? "Rejecting…" : "Reject"}
+          </button>
+        </div>
+      </>
+    );
+  } else if (sequence.status === "approved" && first?.status === "approved") {
+    content = (
+      <>
+        <div role="status" style={{ fontSize: 13, color: "var(--text-soft)", lineHeight: 1.5 }}>
+          {sequence.hold_reason ? `Waiting: ${sequence.hold_reason}` : "Queued to send."}
+        </div>
+        <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: 8 }}>
+          <button type="button" disabled={busy} onClick={() => run("withdraw")} style={secondaryButtonStyle}>
+            {pendingAction === "withdraw" ? "Withdrawing…" : "Withdraw approval"}
+          </button>
+          {testButton}
+        </div>
+      </>
+    );
+  }
+
+  if (!content) return null;
+
+  return (
+    <div style={{ display: "flex", flexDirection: "column", gap: 10, paddingTop: 16, borderTop: "1px solid var(--border)" }}>
+      {content}
+      {testMutation.isSuccess && (
+        <div role="status" style={{ fontSize: 12.5, fontWeight: 700, color: "var(--good)" }}>
+          Test sent to your mailbox
+        </div>
+      )}
+      {actionMutation.isError && (
+        <div role="alert" style={errorStyle}>
+          {actionMutation.error.message}
+        </div>
+      )}
+      {testMutation.isError && (
+        <div role="alert" style={errorStyle}>
+          Couldn't send the test: {testMutation.error.message}
+        </div>
+      )}
+    </div>
+  );
+}
+
 /** Everything found and written for one lead: the contact and where it was
- * published, the pages read, problems with the drafts, and the three emails. */
+ * published, the pages read, problems with the drafts, the three emails, and
+ * the actions to approve, edit and stop them. */
 export function SequenceDetail({ sequence }: { sequence: OutreachSequence }) {
   const primary = primaryContact(sequence);
   const others = sequence.contacts.filter((c) => c !== primary);
   const running = isSequenceRunning(sequence);
+  const firstSent = firstMessage(sequence)?.status === "sent";
 
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: 18 }}>
@@ -186,52 +678,19 @@ export function SequenceDetail({ sequence }: { sequence: OutreachSequence }) {
 
       {sequence.messages.length > 0 && (
         <div>
-          <Label>Email drafts</Label>
+          <Label>{firstSent ? "Emails" : "Email drafts"}</Label>
           <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
             {sequence.messages.map((message) => (
-              // The first email is open; follow-ups stay folded until asked for.
-              <details key={message.step} className="draft" open={message.step === 1}>
-                <summary>
-                  <span
-                    style={{
-                      flexShrink: 0,
-                      fontSize: 11,
-                      fontWeight: 700,
-                      color: "var(--accent-strong)",
-                      background: "var(--accent-soft)",
-                      padding: "3px 8px",
-                      borderRadius: 10,
-                      whiteSpace: "nowrap",
-                    }}
-                  >
-                    {STEP_LABELS[message.step] ?? `Email ${message.step}`}
-                  </span>
-                  <span style={{ flex: 1, minWidth: 0, fontSize: 13.5, fontWeight: 700, color: "var(--text)", overflowWrap: "anywhere" }}>
-                    {message.subject}
-                  </span>
-                  <svg className="chevron" width="14" height="14" viewBox="0 0 24 24" fill="none" aria-hidden="true">
-                    <path d="M6 9l6 6 6-6" stroke="var(--text-faint)" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
-                  </svg>
-                </summary>
-                <div
-                  style={{
-                    padding: "14px 16px",
-                    background: "var(--surface)",
-                    borderRadius: "0 0 10px 10px",
-                    fontSize: 13.5,
-                    lineHeight: 1.65,
-                    color: "var(--text-soft)",
-                    whiteSpace: "pre-wrap",
-                    overflowWrap: "anywhere",
-                  }}
-                >
-                  {message.full_text}
-                </div>
-              </details>
+              <MessageDraft key={message.step} sequence={sequence} message={message} />
             ))}
           </div>
+          {sequence.messages.some((m) => m.step > 1) && (
+            <div style={{ ...hintStyle, marginTop: 8 }}>Follow-ups aren't sent yet. Only the first email is sent for now.</div>
+          )}
         </div>
       )}
+
+      <SequenceActions sequence={sequence} />
     </div>
   );
 }

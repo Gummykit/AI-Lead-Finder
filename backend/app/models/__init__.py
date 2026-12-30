@@ -1,7 +1,7 @@
 from app.models.crm import CrmLeadState, CrmStatusHistory
 from app.models.lead import EventDetail, Lead, LeadScore, LeadSource
 from app.models.mission import Mission, MissionRun
-from app.models.outreach import Contact, OutreachMessage, OutreachSequence, SenderProfile
+from app.models.outreach import Contact, Mailbox, OutreachMessage, OutreachSequence, SenderProfile, Suppression
 from app.models.research import OutreachDraft, ResearchNote
 from app.models.user import User
 
@@ -21,4 +21,6 @@ __all__ = [
     "Contact",
     "OutreachSequence",
     "OutreachMessage",
+    "Mailbox",
+    "Suppression",
 ]

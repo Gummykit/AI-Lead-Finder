@@ -1,20 +1,39 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 import { api, ApiError } from "../api/client";
-import type { OutreachSequence, OutreachStatus, PrepareSavedResult } from "../api/types";
+import type { Mailbox, OutreachSequence, OutreachStatus, PrepareSavedResult, SendPlan } from "../api/types";
 import {
   contactKindLabel,
-  isSequenceRunning,
+  isFirstEmailSent,
+  isSequenceInFlux,
   primaryContact,
   SequenceDetail,
   SequenceStatusBadge,
 } from "../components/SequenceDetail";
 import { TopNav } from "../components/TopNav";
 
+type FilterKey = "all" | "ready" | "approved" | "sent" | "other";
+
+const FILTERS: { key: FilterKey; label: string }[] = [
+  { key: "all", label: "All" },
+  { key: "ready", label: "To review" },
+  { key: "approved", label: "Approved" },
+  { key: "sent", label: "Sent" },
+  { key: "other", label: "Other" },
+];
+
+/** Which filter a sequence falls under (besides "All"). */
+function filterGroup(sequence: OutreachSequence): Exclude<FilterKey, "all"> {
+  if (sequence.status === "ready") return "ready";
+  if (sequence.status === "approved") return isFirstEmailSent(sequence) ? "sent" : "approved";
+  return "other";
+}
+
 export function Outreach() {
   const queryClient = useQueryClient();
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});
+  const [filter, setFilter] = useState<FilterKey>("all");
 
   const { data: status } = useQuery({
     queryKey: ["outreach-status"],
@@ -28,9 +47,16 @@ export function Outreach() {
   } = useQuery<OutreachSequence[], ApiError>({
     queryKey: ["outreach-sequences"],
     queryFn: () => api.get<OutreachSequence[]>("/outreach/sequences"),
-    // Poll only while the server is still working on something.
-    refetchInterval: (query) => (query.state.data?.some(isSequenceRunning) ? 3000 : false),
+    // Poll only while the server is still working on something: preparing
+    // drafts, sending an email, or about to send one.
+    refetchInterval: (query) => (query.state.data?.some(isSequenceInFlux) ? 3000 : false),
   });
+
+  // The "sent today" count in the strip moves when an email goes out.
+  const sentCount = sequences?.filter(isFirstEmailSent).length;
+  useEffect(() => {
+    if (sentCount !== undefined) queryClient.invalidateQueries({ queryKey: ["outreach-status"] });
+  }, [sentCount, queryClient]);
 
   const prepareMutation = useMutation<PrepareSavedResult, ApiError>({
     mutationFn: () => api.post<PrepareSavedResult>("/outreach/prepare-saved"),
@@ -42,6 +68,10 @@ export function Outreach() {
   const canPrepare = !!status && !profileMissing && !modelMissing && !prepareMutation.isPending;
   const result = prepareMutation.data;
 
+  const counts: Record<FilterKey, number> = { all: sequences?.length ?? 0, ready: 0, approved: 0, sent: 0, other: 0 };
+  for (const sequence of sequences ?? []) counts[filterGroup(sequence)] += 1;
+  const visible = sequences?.filter((sequence) => filter === "all" || filterGroup(sequence) === filter);
+
   return (
     <div style={{ minHeight: "100vh", display: "flex", flexDirection: "column" }}>
       <TopNav active="outreach" />
@@ -50,7 +80,7 @@ export function Outreach() {
         <div>
           <h1 style={{ fontSize: 23, fontWeight: 800, letterSpacing: "-0.02em", margin: "0 0 4px 0" }}>Outreach</h1>
           <div style={{ fontSize: 13, color: "var(--text-faint)" }}>
-            Draft emails for your saved leads, for you to review. Nothing is sent yet.
+            Draft emails for your saved leads, for you to review. Nothing is sent until you approve it.
           </div>
         </div>
         <button
@@ -76,6 +106,8 @@ export function Outreach() {
       </div>
 
       <div className="page-narrow pad" style={{ padding: "0 28px 48px 28px", display: "flex", flexDirection: "column", gap: 12 }}>
+        {status && <SendingStrip status={status} />}
+
         {(profileMissing || modelMissing) && (
           <Notice tone="warn">
             <div style={{ fontWeight: 700, marginBottom: 4 }}>Outreach can't be prepared yet</div>
@@ -145,7 +177,40 @@ export function Outreach() {
           </div>
         )}
 
-        {sequences?.map((sequence) => (
+        {sequences && sequences.length > 0 && (
+          <div role="group" aria-label="Filter outreach" style={{ display: "flex", flexWrap: "wrap", gap: 8 }}>
+            {FILTERS.map((f) => {
+              const active = filter === f.key;
+              return (
+                <button
+                  type="button"
+                  key={f.key}
+                  aria-pressed={active}
+                  className={active ? undefined : "chip"}
+                  onClick={() => setFilter(f.key)}
+                  style={{
+                    padding: "7px 13px",
+                    borderRadius: 20,
+                    fontSize: 12.5,
+                    fontWeight: 600,
+                    cursor: "pointer",
+                    background: active ? "var(--accent-soft)" : "var(--surface)",
+                    color: active ? "var(--accent-strong)" : "var(--text-soft)",
+                    border: active ? "1px solid transparent" : "1px solid var(--border-strong)",
+                  }}
+                >
+                  {f.label} <span className="mono" style={{ fontSize: 11.5 }}>{counts[f.key]}</span>
+                </button>
+              );
+            })}
+          </div>
+        )}
+
+        {sequences && sequences.length > 0 && visible?.length === 0 && (
+          <div style={{ fontSize: 13, color: "var(--text-faint)", padding: "8px 2px" }}>Nothing under this filter.</div>
+        )}
+
+        {visible?.map((sequence) => (
           <SequenceRow
             key={sequence.id}
             sequence={sequence}
@@ -170,7 +235,7 @@ function SequenceRow({ sequence, open, onToggle }: { sequence: OutreachSequence;
             <Link to={`/leads/${sequence.lead_id}`} style={{ fontSize: 14.5, fontWeight: 700, color: "var(--text)" }}>
               {sequence.org_name}
             </Link>
-            <SequenceStatusBadge status={sequence.status} />
+            <SequenceStatusBadge sequence={sequence} />
           </div>
           {primary && (
             <div style={{ fontSize: 12.5, color: "var(--text-soft)", marginTop: 6, overflowWrap: "anywhere" }}>
@@ -211,6 +276,143 @@ function SequenceRow({ sequence, open, onToggle }: { sequence: OutreachSequence;
       {open && (
         <div id={panelId} style={{ padding: "18px 20px 20px 20px", borderTop: "1px solid var(--border)" }}>
           <SequenceDetail sequence={sequence} />
+        </div>
+      )}
+    </div>
+  );
+}
+
+const stripButtonStyle: React.CSSProperties = {
+  flexShrink: 0,
+  padding: "7px 12px",
+  border: "1px solid var(--border-strong)",
+  borderRadius: 8,
+  background: "var(--surface)",
+  color: "var(--text)",
+  fontSize: 12.5,
+  fontWeight: 700,
+  cursor: "pointer",
+};
+
+/** One line on whether emails can go out right now, with the controls that
+ * apply: pause or resume, and start a send run. */
+function SendingStrip({ status }: { status: OutreachStatus }) {
+  const queryClient = useQueryClient();
+
+  const refresh = () => {
+    queryClient.invalidateQueries({ queryKey: ["outreach-status"] });
+    queryClient.invalidateQueries({ queryKey: ["outreach-sequences"] });
+    queryClient.invalidateQueries({ queryKey: ["mailbox"] });
+  };
+
+  const pauseMutation = useMutation<Mailbox, ApiError, boolean>({
+    mutationFn: (paused) => api.post<Mailbox>("/settings/mailbox/pause", { paused }),
+    onSuccess: refresh,
+  });
+
+  const sendMutation = useMutation<SendPlan, ApiError>({
+    mutationFn: () => api.post<SendPlan>("/outreach/send-due"),
+    onSuccess: refresh,
+  });
+
+  const setPaused = (paused: boolean) => {
+    sendMutation.reset();
+    pauseMutation.mutate(paused);
+  };
+
+  const sendPlan = sendMutation.data;
+  const error = pauseMutation.error ?? sendMutation.error;
+
+  let dot = "var(--good)";
+  let message: React.ReactNode;
+  let actions: React.ReactNode = null;
+
+  if (!status.mailbox_connected) {
+    dot = "var(--warn)";
+    message = (
+      <>
+        No mailbox connected. <Link to="/settings">Connect one in Settings</Link> to send.
+      </>
+    );
+  } else if (!status.sending_enabled) {
+    dot = "var(--warn)";
+    message = "Sending is switched off on the server. Approved emails wait until it is turned on.";
+  } else if (status.mailbox_paused) {
+    dot = "var(--warn)";
+    message = "Sending is paused.";
+    actions = (
+      <button type="button" disabled={pauseMutation.isPending} onClick={() => setPaused(false)} style={stripButtonStyle}>
+        {pauseMutation.isPending ? "Resuming…" : "Resume"}
+      </button>
+    );
+  } else {
+    if (!status.in_send_window) dot = "var(--text-faint)";
+    message = (
+      <>
+        <span className="mono" style={{ fontWeight: 600 }}>
+          {status.sent_today}
+        </span>{" "}
+        of{" "}
+        <span className="mono" style={{ fontWeight: 600 }}>
+          {status.daily_limit}
+        </span>{" "}
+        sent today{!status.in_send_window && " · outside sending hours"}
+      </>
+    );
+    actions = (
+      <>
+        <button type="button" disabled={pauseMutation.isPending} onClick={() => setPaused(true)} style={stripButtonStyle}>
+          {pauseMutation.isPending ? "Pausing…" : "Pause sending"}
+        </button>
+        <button type="button" disabled={sendMutation.isPending} onClick={() => sendMutation.mutate()} style={stripButtonStyle}>
+          {sendMutation.isPending ? "Checking…" : "Send due emails now"}
+        </button>
+      </>
+    );
+  }
+
+  return (
+    <div
+      style={{
+        background: "var(--surface)",
+        border: "1px solid var(--border)",
+        borderRadius: 14,
+        padding: "12px 16px",
+        boxShadow: "var(--shadow-sm)",
+        fontSize: 13,
+        lineHeight: 1.5,
+        color: "var(--text-soft)",
+      }}
+    >
+      <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: "10px 14px" }}>
+        <div style={{ flex: "1 1 220px", minWidth: 0, display: "flex", alignItems: "flex-start", gap: 9 }}>
+          <div aria-hidden="true" style={{ width: 7, height: 7, borderRadius: "50%", flexShrink: 0, marginTop: 7, background: dot }} />
+          <div style={{ minWidth: 0 }}>{message}</div>
+        </div>
+        {actions && <div style={{ display: "flex", flexWrap: "wrap", gap: 8 }}>{actions}</div>}
+      </div>
+
+      {sendPlan && (
+        <div role="status" style={{ marginTop: 10, paddingTop: 10, borderTop: "1px solid var(--border)" }}>
+          {sendPlan.will_send > 0 ? `${sendPlan.will_send} being sent.` : "Nothing is due to send right now."}
+          {sendPlan.held.length > 0 && (
+            <div style={{ marginTop: 6 }}>
+              <div style={{ fontWeight: 700, color: "var(--text)" }}>Held back</div>
+              <ul style={{ margin: "4px 0 0 0", paddingLeft: 18 }}>
+                {sendPlan.held.map((h) => (
+                  <li key={h.lead_id} style={{ overflowWrap: "anywhere" }}>
+                    <Link to={`/leads/${h.lead_id}`}>{h.org_name}</Link>: {h.reason}
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
+        </div>
+      )}
+
+      {error && (
+        <div role="alert" style={{ marginTop: 8, color: "var(--danger)" }}>
+          {error.message}
         </div>
       )}
     </div>

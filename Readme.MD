@@ -28,9 +28,12 @@ design.
   five pages of the organization's own website, picks a contact address that is literally
   published there (never guessed), researches the organization with an LLM, and drafts a first
   email plus two follow-ups. Every research claim must carry a quote found on a fetched page,
-  and drafts are checked for placeholders, links, length and unsupported claims. **Nothing is
-  sent**: drafts are shown for review on the Outreach page. Enter sender details under
-  Settings first.
+  and drafts are checked for placeholders, links, length and unsupported claims. Enter sender
+  details under Settings first.
+- **Approving and sending (phase 2)**: drafts are reviewed on the Outreach page, where you
+  can edit, approve or reject them. An approved **first email** is sent from your own mailbox;
+  follow-ups are approved with it but are not sent yet (that waits for reply detection, so
+  nobody who has already answered gets chased). See "Sending outreach email" below.
 - **Still mocked**: Search Planner (query generation), Deduplication, Qualification and
   Scoring run against seeded generator functions rather than model calls, even when discovery
   itself is live, and the research shown before outreach is prepared is a template. See
@@ -57,6 +60,54 @@ tier Google may use prompts to improve its products and reviewers may read them,
 the current phase (public website text plus your own sender details) but not later phases that
 process replies from real people. Each lead takes three model calls, or five when the first
 draft needs a rewrite.
+
+### Sending outreach email
+
+Email goes out over SMTP from a mailbox each user connects under Settings, using an **app
+password** (for Gmail: turn on 2-Step Verification, then Security → App passwords). The
+password is stored encrypted with `MAILBOX_SECRET_KEY`.
+
+```
+OUTREACH_SENDING_ENABLED=false   # master switch; nothing is sent while false
+MAILBOX_SECRET_KEY=...           # long random string
+PUBLIC_API_URL=...               # backend address, for unsubscribe links (automatic on Render)
+OUTREACH_RUN_TOKEN=...           # for the scheduled send run
+```
+
+Rules checked in code immediately before every send (`backend/app/outreach/sending.py`):
+
+- Only text you approved is sent. Editing an approved email returns it to review.
+- Demo (mock) leads are never emailed.
+- Addresses and domains on the do-not-contact list are never emailed. Unsubscribes and
+  refused addresses are added automatically and can't be removed.
+- A daily limit per mailbox (10 by default), on weekdays from 9am to 5pm in the mailbox's
+  time zone.
+- Each email is locked before the mail server is contacted, so repeated or overlapping runs
+  never send it twice. If the connection breaks mid-send, the email is held as "needs your
+  check" and is not retried until you say whether it arrived.
+- A pause switch per mailbox, and the server-wide switch above.
+
+Every email carries the sender's postal address, a reply-to-opt-out line and an unsubscribe
+link (`/u/<token>` on the backend, which asks for confirmation before acting).
+
+When are emails sent? A send run starts when you approve, when you press "Send due emails
+now", and when a scheduler calls `POST /outreach/run-due` with the `X-Run-Token` header.
+`.github/workflows/outreach-run.yml` does that every 15 minutes on weekdays once you add two
+repository secrets: `OUTREACH_RUN_URL` (e.g. `https://<backend>/outreach/run-due`) and
+`OUTREACH_RUN_TOKEN`. Without a scheduler, emails approved outside sending hours wait until
+someone presses the button.
+
+To see what a run would do without sending anything, call `GET /outreach/send-preview`, or
+use "Send a test to myself" on a draft to receive the exact email in your own inbox.
+
+**Render's free plan can't send.** Free web services on Render block outbound connections
+on the SMTP ports (465 and 587), so connecting a mailbox times out there. Any paid instance
+type for `leadfinder-backend` lifts the block (and stops the service sleeping). Everything
+else in the app works on the free plan.
+
+Cold email has rules of its own. Google and most providers prohibit unsolicited bulk mail, so
+keep volume low and messages individual, and use a mailbox on a separate domain if your main
+one matters to you. US law (CAN-SPAM) requires the postal address and a working opt-out.
 
 ### Sign-up is invite-only
 
@@ -104,8 +155,10 @@ worker. See "No Celery/Redis — why" below for what this trades off.
    `leadfinder-frontend`).
 3. Before the first deploy completes successfully, set the `sync: false` env vars in the
    Render dashboard for `leadfinder-backend`: `GOOGLE_PLACES_API_KEY`, `TAVILY_API_KEY`,
-   `GEMINI_API_KEY`, `SIGNUP_INVITE_CODE`. `DATABASE_URL`, `SYNC_DATABASE_URL`, and
-   `JWT_SECRET` are wired up automatically from the managed database.
+   `GEMINI_API_KEY`, `SIGNUP_INVITE_CODE`. `DATABASE_URL`, `SYNC_DATABASE_URL`,
+   `JWT_SECRET`, `MAILBOX_SECRET_KEY` and `OUTREACH_RUN_TOKEN` are wired up or generated
+   automatically. `OUTREACH_SENDING_ENABLED` starts as `false`; change it to `true` in the
+   dashboard only when you are ready for real emails to go out.
 4. Render's free Postgres expires 30 days after creation and has no backups. That is fine for
    a demo, but move to a plan that keeps data before any real outreach is sent, because the
    do-not-contact list will live in this database.
