@@ -57,6 +57,12 @@ class Mailbox(Base):
     last_error: Mapped[str | None] = mapped_column(Text)
     verified_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    # Where replies are read from (IMAP, same sign-in). Without it replies
+    # can't be seen, so follow-ups are not sent.
+    imap_host: Mapped[str | None] = mapped_column(String)
+    imap_port: Mapped[int] = mapped_column(Integer, nullable=False, server_default="993")
+    replies_checked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    reply_check_error: Mapped[str | None] = mapped_column(Text)
 
 
 class Suppression(Base):
@@ -80,12 +86,14 @@ class Suppression(Base):
 class OutreachSequence(Base):
     """One per lead: the state of preparing, approving and sending its emails.
 
-    status: preparing | ready | approved | rejected | stopped
-            | no_contact | needs_info | duplicate | failed
+    status: preparing | ready | approved | replied | finished | rejected
+            | stopped | no_contact | needs_info | duplicate | failed
 
     ready    = drafts waiting for the user's review
     approved = the user approved the text; emails go out as they come due
-    stopped  = ended early (opt-out, or stopped by the user after sending began)
+    replied  = a person answered; nothing further is sent automatically
+    finished = all three emails went out and nobody answered
+    stopped  = ended early (opt-out, bounce, or stopped by the user)
     """
 
     __tablename__ = "outreach_sequences"
@@ -106,6 +114,8 @@ class OutreachSequence(Base):
     approved_by: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), ForeignKey("users.id"))
     # Random, unguessable; identifies the sequence in its unsubscribe link.
     unsubscribe_token: Mapped[str | None] = mapped_column(String, unique=True)
+    # Set by an out-of-office reply: no follow-up goes out before this time.
+    hold_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
@@ -137,4 +147,47 @@ class OutreachMessage(Base):
     sent_text: Mapped[str | None] = mapped_column(Text)
     smtp_message_id: Mapped[str | None] = mapped_column(String)
     send_error: Mapped[str | None] = mapped_column(Text)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class OutreachReply(Base):
+    """An email that arrived in answer to a sequence. Only mail matched to
+    one of our own sent emails is ever stored; the rest of the inbox is not.
+
+    kind: human | auto_reply | bounce
+    category (set by the model, when that is switched on):
+        interested | question | not_now | wrong_person | not_interested | unsubscribe
+    answer_status: draft | sending | sent | unclear | failed
+    """
+
+    __tablename__ = "outreach_replies"
+    __table_args__ = (UniqueConstraint("owner_id", "message_key", name="uq_outreach_replies_owner_message"),)
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, server_default=func.gen_random_uuid())
+    sequence_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("outreach_sequences.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    owner_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("users.id"), nullable=False, index=True)
+    # The email's Message-ID (or a hash when it has none): stops the same
+    # email being recorded twice.
+    message_key: Mapped[str] = mapped_column(String, nullable=False)
+    kind: Mapped[str] = mapped_column(String, nullable=False)
+    from_email: Mapped[str] = mapped_column(String, nullable=False)
+    from_name: Mapped[str] = mapped_column(String, nullable=False, server_default="")
+    subject: Mapped[str] = mapped_column(String, nullable=False, server_default="")
+    body: Mapped[str] = mapped_column(Text, nullable=False, server_default="")
+    received_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    opted_out: Mapped[bool] = mapped_column(server_default=false())
+    category: Mapped[str | None] = mapped_column(String)
+    summary: Mapped[str | None] = mapped_column(Text)
+    handled_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # The user's answer. Never sent without the user pressing send.
+    answer_body: Mapped[str] = mapped_column(Text, nullable=False, server_default="")
+    answer_suggested: Mapped[bool] = mapped_column(server_default=false())
+    answer_status: Mapped[str] = mapped_column(String, nullable=False, server_default="draft")
+    answer_locked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    answer_sent_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    answer_sent_text: Mapped[str | None] = mapped_column(Text)
+    answer_message_id: Mapped[str | None] = mapped_column(String)
+    answer_error: Mapped[str | None] = mapped_column(Text)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())

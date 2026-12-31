@@ -13,13 +13,14 @@ import {
 } from "../components/SequenceDetail";
 import { TopNav } from "../components/TopNav";
 
-type FilterKey = "all" | "ready" | "approved" | "sent" | "other";
+type FilterKey = "all" | "ready" | "approved" | "sent" | "replied" | "other";
 
 const FILTERS: { key: FilterKey; label: string }[] = [
   { key: "all", label: "All" },
   { key: "ready", label: "To review" },
   { key: "approved", label: "Approved" },
   { key: "sent", label: "Sent" },
+  { key: "replied", label: "Replied" },
   { key: "other", label: "Other" },
 ];
 
@@ -27,6 +28,8 @@ const FILTERS: { key: FilterKey; label: string }[] = [
 function filterGroup(sequence: OutreachSequence): Exclude<FilterKey, "all"> {
   if (sequence.status === "ready") return "ready";
   if (sequence.status === "approved") return isFirstEmailSent(sequence) ? "sent" : "approved";
+  if (sequence.status === "replied") return "replied";
+  if (sequence.status === "finished") return "sent";
   return "other";
 }
 
@@ -53,7 +56,7 @@ export function Outreach() {
   });
 
   // The "sent today" count in the strip moves when an email goes out.
-  const sentCount = sequences?.filter(isFirstEmailSent).length;
+  const sentCount = sequences?.reduce((n, s) => n + s.messages.filter((m) => m.status === "sent").length, 0);
   useEffect(() => {
     if (sentCount !== undefined) queryClient.invalidateQueries({ queryKey: ["outreach-status"] });
   }, [sentCount, queryClient]);
@@ -68,7 +71,7 @@ export function Outreach() {
   const canPrepare = !!status && !profileMissing && !modelMissing && !prepareMutation.isPending;
   const result = prepareMutation.data;
 
-  const counts: Record<FilterKey, number> = { all: sequences?.length ?? 0, ready: 0, approved: 0, sent: 0, other: 0 };
+  const counts: Record<FilterKey, number> = { all: sequences?.length ?? 0, ready: 0, approved: 0, sent: 0, replied: 0, other: 0 };
   for (const sequence of sequences ?? []) counts[filterGroup(sequence)] += 1;
   const visible = sequences?.filter((sequence) => filter === "all" || filterGroup(sequence) === filter);
 
@@ -392,6 +395,34 @@ function SendingStrip({ status }: { status: OutreachStatus }) {
         {actions && <div style={{ display: "flex", flexWrap: "wrap", gap: 8 }}>{actions}</div>}
       </div>
 
+      {status.mailbox_connected && (
+        <div style={{ marginTop: 6, paddingLeft: 16, fontSize: 12.5, color: "var(--text-faint)", overflowWrap: "anywhere" }}>
+          {!status.reply_checking ? (
+            <>
+              Reply checking is not set up, so follow-ups won't be sent. <Link to="/settings">Add the inbox details in Settings</Link>.
+            </>
+          ) : status.reply_check_error ? (
+            <span role="alert" style={{ color: "var(--warn-text)", fontWeight: 600 }}>
+              Replies couldn't be checked, so follow-ups are on hold: {status.reply_check_error}
+            </span>
+          ) : status.replies_checked_at ? (
+            <>
+              Replies last checked {new Date(status.replies_checked_at).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" })}
+              {status.replies_waiting > 0 && (
+                <>
+                  {" · "}
+                  <Link to="/inbox" style={{ fontWeight: 700 }}>
+                    {status.replies_waiting} waiting in Inbox
+                  </Link>
+                </>
+              )}
+            </>
+          ) : (
+            "Replies have not been checked yet."
+          )}
+        </div>
+      )}
+
       {sendPlan && (
         <div role="status" style={{ marginTop: 10, paddingTop: 10, borderTop: "1px solid var(--border)" }}>
           {sendPlan.will_send > 0 ? `${sendPlan.will_send} being sent.` : "Nothing is due to send right now."}
@@ -400,7 +431,7 @@ function SendingStrip({ status }: { status: OutreachStatus }) {
               <div style={{ fontWeight: 700, color: "var(--text)" }}>Held back</div>
               <ul style={{ margin: "4px 0 0 0", paddingLeft: 18 }}>
                 {sendPlan.held.map((h) => (
-                  <li key={h.lead_id} style={{ overflowWrap: "anywhere" }}>
+                  <li key={`${h.lead_id}-${h.reason}`} style={{ overflowWrap: "anywhere" }}>
                     <Link to={`/leads/${h.lead_id}`}>{h.org_name}</Link>: {h.reason}
                   </li>
                 ))}

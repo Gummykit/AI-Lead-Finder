@@ -8,7 +8,7 @@ from datetime import datetime, timedelta, timezone
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, status
 from fastapi.concurrency import run_in_threadpool
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import settings
@@ -18,10 +18,10 @@ from app.llm.client import llm_configured
 from app.models.crm import CrmLeadState
 from app.models.lead import Lead
 from app.models.mission import Mission, MissionRun
-from app.models.outreach import Contact, Mailbox, OutreachMessage, OutreachSequence, SenderProfile
+from app.models.outreach import Contact, Mailbox, OutreachMessage, OutreachReply, OutreachSequence, SenderProfile
 from app.models.user import User
 from app.outreach.pipeline import render_footer
-from app.outreach.sending import in_send_window, unsubscribe_url
+from app.outreach.sending import FOLLOW_UP_AFTER, in_send_window, unsubscribe_url
 from app.routers.leads import _get_owned_lead
 from app.schemas.outreach import (
     ContactOut,
@@ -72,17 +72,26 @@ def _is_running(sequence: OutreachSequence) -> bool:
     return sequence.status == "preparing" and datetime.now(timezone.utc) - sequence.updated_at < STALE_AFTER
 
 
-def _hold_reasons_sync(owner_id: uuid.UUID) -> dict[uuid.UUID, str]:
+def _hold_reasons_sync(owner_id: uuid.UUID) -> dict[uuid.UUID, tuple[int, str | None]]:
     db = get_sync_db()
     try:
-        return {d.sequence.id: d.reason for d in plan(db, owner_id, datetime.now(timezone.utc)) if d.reason}
+        return {d.sequence.id: (d.message.step, d.reason) for d in plan(db, owner_id, datetime.now(timezone.utc))}
     finally:
         db.close()
 
 
-async def hold_reasons(owner_id: uuid.UUID) -> dict[uuid.UUID, str]:
-    """For approved sequences still waiting to send: why each is waiting."""
+async def hold_reasons(owner_id: uuid.UUID) -> dict[uuid.UUID, tuple[int, str | None]]:
+    """For approved sequences: which email is next, and why it is waiting (None if it is about to go)."""
     return await run_in_threadpool(_hold_reasons_sync, owner_id)
+
+
+def _due_at(message: OutreachMessage, first: OutreachMessage | None, sequence: OutreachSequence) -> datetime | None:
+    if message.step <= 1 or message.status != "approved" or sequence.status != "approved":
+        return None
+    if first is None or first.sent_at is None:
+        return None
+    due = first.sent_at + FOLLOW_UP_AFTER.get(message.step, FOLLOW_UP_AFTER[3])
+    return max(due, sequence.hold_until) if sequence.hold_until else due
 
 
 async def _sequence_out(
@@ -90,7 +99,7 @@ async def _sequence_out(
     sequence: OutreachSequence,
     lead: Lead,
     profile: SenderProfile | None,
-    holds: dict[uuid.UUID, str] | None = None,
+    holds: dict[uuid.UUID, tuple[int, str | None]] | None = None,
 ) -> SequenceOut:
     contacts = (
         await db.execute(
@@ -105,6 +114,15 @@ async def _sequence_out(
     footer = (
         render_footer(sender_facts(profile), unsubscribe_url(sequence.unsubscribe_token)) if profile_complete(profile) else ""
     )
+    first = next((m for m in messages if m.step == 1), None)
+    next_step, hold_reason = (holds or {}).get(sequence.id, (None, None))
+    reply_count = (
+        await db.execute(
+            select(func.count())
+            .select_from(OutreachReply)
+            .where(OutreachReply.sequence_id == sequence.id, OutreachReply.kind == "human")
+        )
+    ).scalar_one()
     return SequenceOut(
         id=sequence.id,
         lead_id=lead.id,
@@ -124,6 +142,7 @@ async def _sequence_out(
                 sent_at=m.sent_at,
                 to_email=m.to_email,
                 send_error=m.send_error,
+                due_at=_due_at(m, first, sequence),
             )
             for m in messages
         ],
@@ -131,7 +150,10 @@ async def _sequence_out(
         llm_model=sequence.llm_model,
         llm_calls=sequence.llm_calls,
         approved_at=sequence.approved_at,
-        hold_reason=(holds or {}).get(sequence.id),
+        hold_reason=hold_reason,
+        next_step=next_step,
+        hold_until=sequence.hold_until,
+        reply_count=reply_count,
         created_at=sequence.created_at,
         updated_at=sequence.updated_at,
     )
@@ -155,6 +177,8 @@ def _require_ready_to_prepare(profile: SenderProfile | None) -> None:
 LOCKED_STATUSES = {
     "approved": "This outreach is approved. Withdraw the approval before preparing it again.",
     "stopped": "This outreach has ended and can't be prepared again.",
+    "replied": "They have replied, so this outreach can't be prepared again.",
+    "finished": "Every email in this outreach was sent, so it can't be prepared again.",
 }
 
 
@@ -231,6 +255,21 @@ async def outreach_status(db: AsyncSession = Depends(get_db), current_user: User
         sent_today=await run_in_threadpool(count_sent),
         in_send_window=in_send_window(now, mailbox.timezone if mailbox else None),
         unsubscribe_links=settings.public_url is not None,
+        reply_checking=bool(mailbox and mailbox.imap_host),
+        replies_checked_at=mailbox.replies_checked_at if mailbox else None,
+        reply_check_error=mailbox.reply_check_error if mailbox else None,
+        reply_ai_enabled=settings.reply_ai_enabled and llm_configured(),
+        replies_waiting=(
+            await db.execute(
+                select(func.count())
+                .select_from(OutreachReply)
+                .where(
+                    OutreachReply.owner_id == current_user.id,
+                    OutreachReply.kind != "auto_reply",
+                    OutreachReply.handled_at.is_(None),
+                )
+            )
+        ).scalar_one(),
     )
 
 

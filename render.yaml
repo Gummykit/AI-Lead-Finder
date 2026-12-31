@@ -46,6 +46,10 @@ services:
         generateValue: true
       - key: OUTREACH_RUN_TOKEN
         generateValue: true
+      # "true" sends each reply's text to the LLM to sort it and suggest an
+      # answer. Keep "false" on a free model tier; replies still stop sequences.
+      - key: REPLY_AI_ENABLED
+        value: "false"
 
   - type: web
     name: leadfinder-frontend

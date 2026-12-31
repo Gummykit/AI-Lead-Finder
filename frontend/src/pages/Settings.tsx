@@ -262,9 +262,9 @@ const secondaryButtonStyle: React.CSSProperties = {
 
 type Provider = "gmail" | "outlook" | "other";
 
-const PROVIDERS: Record<Exclude<Provider, "other">, { host: string; port: number }> = {
-  gmail: { host: "smtp.gmail.com", port: 465 },
-  outlook: { host: "smtp.office365.com", port: 587 },
+const PROVIDERS: Record<Exclude<Provider, "other">, { host: string; port: number; imap: string }> = {
+  gmail: { host: "smtp.gmail.com", port: 465, imap: "imap.gmail.com" },
+  outlook: { host: "smtp.office365.com", port: 587, imap: "outlook.office365.com" },
 };
 
 const TIME_ZONES = [
@@ -291,12 +291,14 @@ interface MailboxForm {
   password: string;
   dailyLimit: string;
   timezone: string;
+  imapHost: string;
 }
 
 const EMPTY_MAILBOX: MailboxForm = {
   provider: "gmail",
   email: "",
   host: "",
+  imapHost: "",
   port: 465,
   username: "",
   password: "",
@@ -317,6 +319,7 @@ function formFromMailbox(mailbox: Mailbox): MailboxForm {
     provider,
     email: mailbox.email,
     host: provider === "other" ? mailbox.smtp_host : "",
+    imapHost: provider === "other" ? mailbox.imap_host : "",
     port: provider === "other" && mailbox.smtp_port === 587 ? 587 : 465,
     // The server fills in the email address when no username was given.
     username: provider === "other" && mailbox.smtp_username !== mailbox.email ? mailbox.smtp_username : "",
@@ -401,6 +404,7 @@ function MailboxCard() {
       password: form.password,
       daily_limit: Number(form.dailyLimit),
       timezone: form.timezone,
+      imap_host: preset ? preset.imap : form.imapHost.trim(),
       // Saving the form must not switch a pause on or off.
       paused: mailbox?.paused ?? false,
     });
@@ -447,6 +451,24 @@ function MailboxCard() {
               }}
             >
               The last attempt to use this mailbox failed: {mailbox.last_error}
+            </div>
+          )}
+
+          {mailbox?.reply_check_error && (
+            <div
+              role="alert"
+              style={{
+                background: "var(--warn-bg)",
+                border: "1px solid var(--warn-border)",
+                borderRadius: 10,
+                padding: "10px 14px",
+                fontSize: 13,
+                lineHeight: 1.5,
+                color: "var(--text)",
+                overflowWrap: "anywhere",
+              }}
+            >
+              Replies couldn't be checked, so follow-ups are on hold: {mailbox.reply_check_error}
             </div>
           )}
 
@@ -531,6 +553,28 @@ function MailboxCard() {
               </div>
             </>
           )}
+
+          <div style={fieldStyle}>
+            <label htmlFor="mailbox-imap" style={labelStyle}>
+              Inbox server (IMAP)
+            </label>
+            <input
+              id="mailbox-imap"
+              maxLength={253}
+              disabled={busy}
+              readOnly={form.provider !== "other"}
+              placeholder="imap.example.com"
+              autoCapitalize="none"
+              spellCheck={false}
+              value={form.provider === "other" ? form.imapHost : PROVIDERS[form.provider].imap}
+              onChange={(e) => change({ imapHost: e.target.value })}
+              aria-describedby="mailbox-imap-help"
+              style={form.provider === "other" ? inputStyle : { ...inputStyle, color: "var(--text-soft)" }}
+            />
+            <div id="mailbox-imap-help" style={helperStyle}>
+              Used to see replies, so follow-ups stop when someone answers. Read-only: nothing in your inbox is changed.
+            </div>
+          </div>
 
           <div style={fieldStyle}>
             <label htmlFor="mailbox-email" style={labelStyle}>

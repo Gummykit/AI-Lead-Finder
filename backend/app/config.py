@@ -47,6 +47,13 @@ class Settings(BaseSettings):
     # Shared secret for the scheduled "send what is due" call (POST /outreach/run-due).
     outreach_run_token: str | None = None
 
+    # --- Replies (phase 3) ---
+    # Replies are always detected in code and always stop a sequence. This
+    # switch additionally sends each reply's text to the LLM to sort it and
+    # suggest an answer. Leave it off on a free tier whose terms use prompts
+    # for training: a reply is another person's message.
+    reply_ai_enabled: bool = False
+
     @property
     def public_url(self) -> str | None:
         url = self.public_api_url or self.render_external_url

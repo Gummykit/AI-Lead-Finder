@@ -22,12 +22,48 @@ from app.models.lead import Lead
 from app.models.mission import Mission, MissionRun
 from app.models.outreach import Contact, Mailbox, OutreachMessage, OutreachSequence, SenderProfile, Suppression
 from app.models.user import User
+from app.outreach.inbox import InboxUnavailable
 from app.outreach.sending import NotSent, Unclear, encrypt_password
 from app.routers import outreach_sending
 from app.tasks import send_tasks
 from app.tasks.send_tasks import apply_unsubscribe, plan, send_due_for_owner
 
 WEDNESDAY_10AM_NY = datetime(2026, 12, 30, 15, 0, tzinfo=timezone.utc)
+
+
+class FakeInbox:
+    def __init__(self, mails):
+        self.mails = mails
+        self.fetched = []
+        self.closed = False
+
+    def headers_since(self, since):
+        self.since = since
+        return [(str(index), raw) for index, raw in enumerate(self.mails)]
+
+    def full(self, uid):
+        self.fetched.append(uid)
+        return self.mails[int(uid)]
+
+    def close(self):
+        self.closed = True
+
+
+class FakeReader:
+    """Stands in for the IMAP server: `mails` is what is in the inbox."""
+
+    def __init__(self, mails=None, fail_with: Exception | None = None):
+        self.mails = list(mails or [])
+        self.fail_with = fail_with
+        self.opened = []
+        self.inboxes = []
+
+    def open(self, account):
+        if self.fail_with:
+            raise self.fail_with
+        self.opened.append(account)
+        self.inboxes.append(FakeInbox(self.mails))
+        return self.inboxes[-1]
 
 
 class FakeTransport:
@@ -167,12 +203,15 @@ def test_running_again_never_sends_the_same_email_twice(db, owner):
     assert len(transport.sent) == 1
 
 
-def test_follow_ups_are_never_sent_in_this_phase(db, owner):
+def test_follow_ups_wait_when_replies_cannot_be_checked(db, owner):
+    # This mailbox has no inbox details, so nobody can tell whether the
+    # organization has answered: only the first email ever goes out.
     sequence = make_sequence(db, owner)
     transport = FakeTransport()
     run(db, owner, transport)
-    run(db, owner, transport, now=WEDNESDAY_10AM_NY + timedelta(days=7))
+    result, _ = run(db, owner, transport, now=WEDNESDAY_10AM_NY + timedelta(days=7))
     assert len(transport.sent) == 1
+    assert any("reply checking" in reason for reason in result.held)
     after = messages(db, sequence)
     assert after[2].status == "approved" and after[3].status == "approved"
 
@@ -347,12 +386,17 @@ def client(db, owner, monkeypatch):
     app.dependency_overrides[outreach_sending.sync_db] = use_db
     app.dependency_overrides[get_current_user] = lambda: owner
     app.dependency_overrides[outreach_sending.get_transport] = lambda: transport
+    reader = FakeReader()
+    app.dependency_overrides[outreach_sending.get_inbox_reader] = lambda: reader
+    monkeypatch.setattr(outreach_sending, "imap_host_problem", lambda host, port: None)
+    monkeypatch.setattr(outreach_sending, "send_due_only", lambda owner_id: started.append(owner_id))
     # The real job opens its own connection, outside this test's transaction.
     started = []
     monkeypatch.setattr(outreach_sending, "send_due", lambda owner_id: started.append(owner_id))
     monkeypatch.setattr(outreach_sending, "smtp_host_problem", lambda host, port: None if port in (465, 587) else "The port must be 465 or 587.")
     test_client = TestClient(app)
     test_client.transport = transport
+    test_client.reader = reader
     test_client.started = started
     yield test_client
     app.dependency_overrides.clear()
@@ -517,6 +561,9 @@ def test_connecting_a_mailbox_signs_in_first_and_never_returns_the_password(db, 
     assert "password" not in saved.text and "abcd" not in saved.text
     assert "abcd" not in db.get(Mailbox, owner.id).password_encrypted
     assert client.transport.verified[-1].password == "abcd efgh ijkl mnop"
+    # The inbox is signed in to as well, at the server that goes with Gmail.
+    assert saved.json()["imap_host"] == "imap.gmail.com"
+    assert client.reader.opened[-1].host == "imap.gmail.com" and client.reader.opened[-1].password == "abcd efgh ijkl mnop"
 
     # Changing a setting without retyping the password keeps the stored one.
     kept = client.put("/settings/mailbox", json=body | {"password": "", "daily_limit": 8})
@@ -524,6 +571,16 @@ def test_connecting_a_mailbox_signs_in_first_and_never_returns_the_password(db, 
     assert client.transport.verified[-1].password == "abcd efgh ijkl mnop"
 
     assert client.put("/settings/mailbox", json=body | {"smtp_port": 25}).status_code == 400
+    # A mailbox whose replies can't be read is not saved.
+    client.reader.fail_with = InboxUnavailable("The mail server rejected the sign-in for reading the inbox.")
+    unreadable = client.put("/settings/mailbox", json=body | {"daily_limit": 3})
+    assert unreadable.status_code == 400 and "replies can't be read" in unreadable.json()["detail"]
+    assert db.get(Mailbox, owner.id).daily_limit == 8
+    client.reader.fail_with = None
+    # A server we can't work out the inbox address for has to be told.
+    assert client.put("/settings/mailbox", json=body | {"smtp_host": "mail.example.com"}).status_code == 400
+    custom = client.put("/settings/mailbox", json=body | {"smtp_host": "mail.example.com", "imap_host": "inbox.example.com"})
+    assert custom.status_code == 200 and custom.json()["imap_host"] == "inbox.example.com"
     assert client.put("/settings/mailbox", json=body | {"daily_limit": 500}).status_code == 422
     assert client.put("/settings/mailbox", json=body | {"timezone": "Mars/Olympus"}).status_code == 400
 

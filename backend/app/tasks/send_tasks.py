@@ -1,4 +1,5 @@
-"""Sends approved first emails that are due. A sync job, like the others:
+"""Sends approved emails that are due: first emails, and follow-ups about
+three and eight days later for as long as nobody has replied. A sync job, like the others:
 started from FastAPI BackgroundTasks or the scheduled /outreach/run-due call.
 
 Safe to run as often as you like, and to run twice at once: each email is
@@ -32,8 +33,10 @@ from app.outreach.sending import (
     Unclear,
     build_email,
     decrypt_password,
+    follow_up_due_at,
     in_send_window,
     is_suppressed,
+    replies_fresh,
     send_block_reason,
     start_of_local_day,
     unsubscribe_url,
@@ -60,6 +63,10 @@ class Decision:
     to_email: str | None
     # None means "would be sent now".
     reason: str | None
+    # For a follow-up: when it comes due, and the Message-IDs of the
+    # earlier emails so it lands in the same conversation.
+    due_at: datetime | None = None
+    thread: list[str] = field(default_factory=list)
 
 
 @dataclass
@@ -115,14 +122,47 @@ def plan(db: Session, owner_id: uuid.UUID, now: datetime) -> list[Decision]:
             OutreachSequence.owner_id == owner_id,
             OutreachSequence.status == "approved",
             OutreachMessage.status == "approved",
-            OutreachMessage.step == 1,
         )
-        .order_by(OutreachSequence.approved_at, OutreachSequence.id)
+        .order_by(OutreachMessage.step.desc(), OutreachSequence.approved_at, OutreachSequence.id)
     ).all()
+    # Only the next unsent email of each sequence is considered; the ones
+    # after it wait their turn. Follow-ups come first in the run because
+    # they are the ones with a date attached.
+    next_step = {}
+    for message, sequence, _lead in rows:
+        if sequence.id not in next_step or message.step < next_step[sequence.id]:
+            next_step[sequence.id] = message.step
+    rows = [row for row in rows if row[0].step == next_step[row[1].id]]
+
+    siblings: dict[uuid.UUID, dict[int, OutreachMessage]] = {}
+    if rows:
+        for other in db.execute(
+            select(OutreachMessage).where(OutreachMessage.sequence_id.in_([sequence.id for _m, sequence, _l in rows]))
+        ).scalars():
+            siblings.setdefault(other.sequence_id, {})[other.step] = other
+
+    reply_checking = bool(mailbox and mailbox.imap_host)
+    checked = bool(mailbox) and replies_fresh(mailbox.replies_checked_at, mailbox.reply_check_error, now)
 
     decisions: list[Decision] = []
     for message, sequence, lead in rows:
-        to_email = primary_email(db, lead.id)
+        earlier = siblings.get(sequence.id, {})
+        first, previous = earlier.get(1), earlier.get(message.step - 1)
+        due_at = None
+        thread: list[str] = []
+        if message.step == 1:
+            to_email = primary_email(db, lead.id)
+        else:
+            # A follow-up goes to the address the first email went to.
+            to_email = first.to_email if first else None
+            due_at = follow_up_due_at(
+                message.step, first.sent_at if first else None, previous.sent_at if previous else None, sequence.hold_until
+            )
+            thread = [
+                m.smtp_message_id
+                for step, m in sorted(earlier.items())
+                if step < message.step and m.status == "sent" and m.smtp_message_id
+            ]
         reason = send_block_reason(
             SendContext(
                 sending_enabled=settings.outreach_sending_enabled,
@@ -138,11 +178,15 @@ def plan(db: Session, owner_id: uuid.UUID, now: datetime) -> list[Decision]:
                 profile_complete=profile_complete(profile),
                 to_email=to_email,
                 suppressed=bool(to_email) and is_suppressed(to_email, suppressions),
+                previous_step_sent=message.step == 1 or bool(previous and previous.status == "sent"),
+                due=message.step == 1 or bool(due_at and due_at <= now),
+                reply_checking=reply_checking,
+                replies_checked=checked,
             )
         )
         if reason is None:
             count += 1
-        decisions.append(Decision(message, sequence, lead, to_email, reason))
+        decisions.append(Decision(message, sequence, lead, to_email, reason, due_at, thread))
     return decisions
 
 
@@ -205,6 +249,7 @@ def _send_one(db: Session, decision: Decision, mailbox: Mailbox, profile: Sender
         subject=message.subject,
         text=text,
         unsubscribe=link,
+        thread=decision.thread,
     )
     account = SmtpAccount(
         host=mailbox.smtp_host,
@@ -250,13 +295,26 @@ def _send_one(db: Session, decision: Decision, mailbox: Mailbox, profile: Sender
         return "unclear"
 
     message.status = "sent"
-    message.sent_at = datetime.now(timezone.utc)
+    # The run's own clock, so "three days later" is counted from one place.
+    message.sent_at = now
     message.to_email = decision.to_email
     message.sent_text = text
     message.smtp_message_id = email["Message-ID"]
     mailbox.last_error = None
     sequence.updated_at = message.sent_at
     mark_contacted(db, lead.id, sequence.owner_id, message.sent_at)
+    remaining = db.execute(
+        select(func.count())
+        .select_from(OutreachMessage)
+        .where(
+            OutreachMessage.sequence_id == sequence.id,
+            OutreachMessage.id != message.id,
+            OutreachMessage.status.in_(("draft", "approved", "sending", "unclear")),
+        )
+    ).scalar_one()
+    if remaining == 0 and message.step > 1:
+        sequence.status = "finished"
+        sequence.reason = "Every email in this sequence was sent and nobody has replied."
     db.commit()
     return "sent"
 
@@ -293,18 +351,41 @@ def send_due_for_owner(
 
 
 def send_due(owner_id: str | None = None) -> None:
-    """Background entry point. With no owner, runs for every connected mailbox."""
-    if not settings.outreach_sending_enabled:
-        return
+    """Background entry point. With no owner, runs for every connected
+    mailbox. Each run reads the inbox for replies first and sends second;
+    replies are read even while sending is switched off."""
+    from app.tasks.reply_tasks import check_replies_for_owner  # imported here: reply_tasks imports this module
+
     db = get_sync_db()
     try:
         owners = [uuid.UUID(owner_id)] if owner_id else list(db.execute(select(Mailbox.owner_id)).scalars().all())
         for owner in owners:
             try:
+                check_replies_for_owner(db, owner)
+            except Exception:  # noqa: BLE001 - follow-ups then hold, because the check is not fresh
+                logger.exception("Reply check failed for owner %s", owner)
+                db.rollback()
+            if not settings.outreach_sending_enabled:
+                continue
+            try:
                 send_due_for_owner(db, owner)
             except Exception:  # noqa: BLE001 - one user's failure must not stop the others
                 logger.exception("Send run failed for owner %s", owner)
                 db.rollback()
+    finally:
+        db.close()
+
+
+def send_due_only(owner_id: str) -> None:
+    """Background entry point for one user whose inbox was read a moment ago."""
+    if not settings.outreach_sending_enabled:
+        return
+    db = get_sync_db()
+    try:
+        send_due_for_owner(db, uuid.UUID(owner_id))
+    except Exception:  # noqa: BLE001
+        logger.exception("Send run failed for owner %s", owner_id)
+        db.rollback()
     finally:
         db.close()
 

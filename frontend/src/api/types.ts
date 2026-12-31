@@ -177,12 +177,21 @@ export interface OutreachStatus {
   sent_today: number;
   in_send_window: boolean;
   unsubscribe_links: boolean;
+  // Replies
+  reply_checking: boolean;
+  replies_checked_at: string | null;
+  reply_check_error: string | null;
+  reply_ai_enabled: boolean;
+  // Replies from people that are still waiting for the user.
+  replies_waiting: number;
 }
 
 export type SequenceStatus =
   | "preparing"
   | "ready"
   | "approved"
+  | "replied"
+  | "finished"
   | "rejected"
   | "stopped"
   | "no_contact"
@@ -212,6 +221,8 @@ export interface OutreachMessage {
   sent_at: string | null;
   to_email: string | null;
   send_error: string | null;
+  // For an approved follow-up that hasn't gone out: the earliest it will.
+  due_at: string | null;
 }
 
 export interface OutreachProblem {
@@ -233,8 +244,12 @@ export interface OutreachSequence {
   llm_model: string | null;
   llm_calls: number;
   approved_at: string | null;
-  // For an approved sequence whose first email hasn't gone out: why it is waiting.
+  // For an approved sequence: why its next email is waiting, and which one that is.
   hold_reason: string | null;
+  next_step: number | null;
+  // Set by an out-of-office reply: follow-ups wait until then.
+  hold_until: string | null;
+  reply_count: number;
   created_at: string;
   updated_at: string;
 }
@@ -256,6 +271,8 @@ export interface MailboxInput {
   daily_limit: number;
   timezone: string;
   paused: boolean;
+  // Where replies are read (IMAP). Empty lets the server work it out.
+  imap_host: string;
 }
 
 export interface Mailbox {
@@ -269,6 +286,45 @@ export interface Mailbox {
   paused: boolean;
   last_error: string | null;
   verified_at: string | null;
+  imap_host: string;
+  replies_checked_at: string | null;
+  reply_check_error: string | null;
+}
+
+export type ReplyKind = "human" | "auto_reply" | "bounce";
+export type ReplyCategory = "interested" | "question" | "not_now" | "wrong_person" | "not_interested" | "unsubscribe";
+export type AnswerStatus = "draft" | "sending" | "sent" | "unclear" | "failed";
+
+export interface OutreachReply {
+  id: string;
+  sequence_id: string;
+  lead_id: string;
+  org_name: string;
+  kind: ReplyKind;
+  from_email: string;
+  from_name: string;
+  subject: string;
+  body: string;
+  received_at: string;
+  opted_out: boolean;
+  category: ReplyCategory | null;
+  summary: string | null;
+  handled: boolean;
+  answer_body: string;
+  // True while the answer text is the model's suggestion, unedited.
+  answer_suggested: boolean;
+  answer_status: AnswerStatus;
+  answer_sent_at: string | null;
+  answer_error: string | null;
+  // Why an answer can't be sent to this person right now, if it can't.
+  answer_blocked: string | null;
+}
+
+export interface ReplyCheck {
+  ok: boolean;
+  new: number;
+  error: string | null;
+  checked_at: string | null;
 }
 
 export interface Suppression {

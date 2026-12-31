@@ -1,6 +1,7 @@
 import { Navigate, Route, Routes } from "react-router-dom";
 import { useAuth } from "./hooks/useAuth";
 import { CrmPipeline } from "./pages/CrmPipeline";
+import { Inbox } from "./pages/Inbox";
 import { LeadDetail } from "./pages/LeadDetail";
 import { Login } from "./pages/Login";
 import { MissionForm } from "./pages/MissionForm";
@@ -58,6 +59,14 @@ export function App() {
         element={
           <ProtectedRoute>
             <Outreach />
+          </ProtectedRoute>
+        }
+      />
+      <Route
+        path="/inbox"
+        element={
+          <ProtectedRoute>
+            <Inbox />
           </ProtectedRoute>
         }
       />

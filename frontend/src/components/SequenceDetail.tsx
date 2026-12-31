@@ -1,5 +1,6 @@
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useId, useState } from "react";
+import { Link } from "react-router-dom";
 import { api, ApiError } from "../api/client";
 import type {
   MessageEditInput,
@@ -16,6 +17,8 @@ export const SEQUENCE_STATUS_LABELS: Record<SequenceStatus, string> = {
   preparing: "Preparing…",
   ready: "Ready to review",
   approved: "Approved",
+  replied: "Replied",
+  finished: "All sent, no reply",
   rejected: "Rejected",
   stopped: "Stopped",
   no_contact: "No email found",
@@ -41,23 +44,29 @@ export function isSequenceRunning(sequence: OutreachSequence): boolean {
   return sequence.status === "preparing" && Date.now() - new Date(sequence.updated_at).getTime() < STALE_AFTER_MS;
 }
 
-/** The first email: the only one that is sent in this phase. */
+/** The first email of the sequence. */
 export function firstMessage(sequence: OutreachSequence): OutreachMessage | undefined {
   return sequence.messages.find((m) => m.step === 1);
 }
 
 /** True when the first email has gone out. */
 export function isFirstEmailSent(sequence: OutreachSequence): boolean {
-  return sequence.status === "approved" && firstMessage(sequence)?.status === "sent";
+  return firstMessage(sequence)?.status === "sent";
+}
+
+/** The email that goes out next in an approved sequence, if any. */
+export function nextMessage(sequence: OutreachSequence): OutreachMessage | undefined {
+  if (sequence.status !== "approved" || sequence.next_step == null) return undefined;
+  return sequence.messages.find((m) => m.step === sequence.next_step);
 }
 
 /** True while something is about to change on the server (preparing, an
- * email mid-send, or an approved first email with nothing holding it back),
+ * email mid-send, or an approved email with nothing holding it back),
  * so the page should keep checking. */
 export function isSequenceInFlux(sequence: OutreachSequence): boolean {
   if (isSequenceRunning(sequence)) return true;
   if (sequence.messages.some((m) => m.status === "sending")) return true;
-  return sequence.status === "approved" && !sequence.hold_reason && firstMessage(sequence)?.status === "approved";
+  return !sequence.hold_reason && nextMessage(sequence)?.status === "approved";
 }
 
 export function primaryContact(sequence: OutreachSequence): OutreachContact | undefined {
@@ -82,6 +91,8 @@ const STATUS_TONES: Record<SequenceStatus, Tone> = {
   preparing: "accent",
   ready: "good",
   approved: "accent",
+  replied: "good",
+  finished: "neutral",
   rejected: "neutral",
   stopped: "neutral",
   no_contact: "neutral",
@@ -91,12 +102,16 @@ const STATUS_TONES: Record<SequenceStatus, Tone> = {
 };
 
 /** The label and colour for a sequence. An approved sequence is described by
- * what happened to its first email. */
+ * how far its emails have got. */
 function sequenceBadge(sequence: OutreachSequence): { label: string; tone: Tone } {
   if (sequence.status === "approved") {
+    if (sequence.messages.some((m) => m.status === "sending")) return { label: "Sending…", tone: "accent" };
+    if (sequence.messages.some((m) => m.status === "unclear")) return { label: "Needs your check", tone: "warn" };
     switch (firstMessage(sequence)?.status) {
-      case "sent":
-        return { label: "First email sent", tone: "good" };
+      case "sent": {
+        const sent = sequence.messages.filter((m) => m.status === "sent").length;
+        return { label: sent > 1 ? `${sent} emails sent` : "First email sent", tone: "good" };
+      }
       case "sending":
         return { label: "Sending…", tone: "accent" };
       case "unclear":
@@ -202,7 +217,7 @@ function shortDate(iso: string): string {
 function messageChip(message: OutreachMessage): { label: string; tone: Tone } {
   switch (message.status) {
     case "approved":
-      return { label: "Approved", tone: "accent" };
+      return { label: message.due_at ? `Approved · due about ${shortDate(message.due_at)}` : "Approved", tone: "accent" };
     case "sending":
       return { label: "Sending…", tone: "accent" };
     case "sent": {
@@ -258,6 +273,11 @@ function MessageDraft({ sequence, message }: { sequence: OutreachSequence; messa
   const firstStillUnsent = UNSENT.includes(firstMessage(sequence)?.status ?? "draft");
   const chip = messageChip(message);
   const footer = footerOf(message);
+  // The first email's wait is explained beside the Approve and Withdraw buttons.
+  const waiting =
+    message.step > 1 && sequence.status === "approved" && sequence.next_step === message.step && message.status === "approved"
+      ? sequence.hold_reason
+      : null;
 
   const startEditing = () => {
     setSubject(message.subject);
@@ -330,6 +350,13 @@ function MessageDraft({ sequence, message }: { sequence: OutreachSequence; messa
                 {resolveMutation.error.message}
               </div>
             )}
+          </div>
+        )}
+
+        {waiting && (
+          <div role="status" style={{ fontSize: 12.5, color: "var(--text-soft)", lineHeight: 1.5 }}>
+            Waiting: {waiting}
+            {message.due_at && ` Due about ${shortDate(message.due_at)}.`}
           </div>
         )}
 
@@ -496,7 +523,10 @@ function SequenceActions({ sequence }: { sequence: OutreachSequence }) {
           </button>
           {testButton}
         </div>
-        <div style={hintStyle}>Approving covers the first email and both follow-ups. Only the first email is sent for now.</div>
+        <div style={hintStyle}>
+          Approving covers the first email and both follow-ups. The follow-ups go out about 3 and 8 days later, and stop as soon as someone
+          replies.
+        </div>
       </>
     );
   } else if (sequence.status === "approved" && first?.status === "sent") {
@@ -585,6 +615,8 @@ export function SequenceDetail({ sequence }: { sequence: OutreachSequence }) {
   const others = sequence.contacts.filter((c) => c !== primary);
   const running = isSequenceRunning(sequence);
   const firstSent = firstMessage(sequence)?.status === "sent";
+  const heldUntil =
+    sequence.status === "approved" && sequence.hold_until && new Date(sequence.hold_until).getTime() > Date.now() ? sequence.hold_until : null;
 
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: 18 }}>
@@ -607,6 +639,32 @@ export function SequenceDetail({ sequence }: { sequence: OutreachSequence }) {
           {running
             ? "Looking for a contact email, reading the website and writing drafts. This can take a few minutes."
             : "Preparation was interrupted. Use Prepare again on the lead's page."}
+        </div>
+      )}
+
+      {sequence.reply_count > 0 && (
+        <div style={{ fontSize: 13, color: "var(--text-soft)", lineHeight: 1.5 }}>
+          {sequence.reply_count === 1 ? "They replied." : `They replied ${sequence.reply_count} times.`}{" "}
+          <Link to="/inbox" style={{ fontWeight: 700 }}>
+            View reply in Inbox
+          </Link>
+        </div>
+      )}
+
+      {heldUntil && (
+        <div
+          role="note"
+          style={{
+            background: "var(--accent-soft)",
+            border: "1px solid var(--accent-border)",
+            borderRadius: 10,
+            padding: "10px 14px",
+            fontSize: 13,
+            lineHeight: 1.5,
+            color: "var(--text)",
+          }}
+        >
+          Out-of-office reply received: follow-ups wait until {shortDate(heldUntil)}.
         </div>
       )}
 
@@ -685,7 +743,9 @@ export function SequenceDetail({ sequence }: { sequence: OutreachSequence }) {
             ))}
           </div>
           {sequence.messages.some((m) => m.step > 1) && (
-            <div style={{ ...hintStyle, marginTop: 8 }}>Follow-ups aren't sent yet. Only the first email is sent for now.</div>
+            <div style={{ ...hintStyle, marginTop: 8 }}>
+              Follow-ups go out about 3 and 8 days after the first email, in the same thread, and stop as soon as someone replies.
+            </div>
           )}
         </div>
       )}

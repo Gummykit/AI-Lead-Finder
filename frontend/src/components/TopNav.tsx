@@ -1,5 +1,8 @@
+import { useQuery } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
+import { api } from "../api/client";
+import type { OutreachStatus } from "../api/types";
 import { useAuth } from "../hooks/useAuth";
 
 function initialsOf(name: string): string {
@@ -11,12 +14,13 @@ function initialsOf(name: string): string {
     .join("");
 }
 
-type NavKey = "discover" | "pipeline" | "outreach" | "settings";
+type NavKey = "discover" | "pipeline" | "outreach" | "inbox" | "settings";
 
 const LINKS: { key: NavKey; to: string; label: string }[] = [
   { key: "discover", to: "/", label: "Discover" },
   { key: "pipeline", to: "/pipeline", label: "Pipeline" },
   { key: "outreach", to: "/outreach", label: "Outreach" },
+  { key: "inbox", to: "/inbox", label: "Inbox" },
   { key: "settings", to: "/settings", label: "Settings" },
 ];
 
@@ -24,6 +28,15 @@ export function TopNav({ active }: { active: NavKey }) {
   const { user, logout } = useAuth();
   const [menuOpen, setMenuOpen] = useState(false);
   const menuRef = useRef<HTMLDivElement>(null);
+
+  // Shares its cache with the Outreach and Inbox pages.
+  const { data: status } = useQuery({
+    queryKey: ["outreach-status"],
+    queryFn: () => api.get<OutreachStatus>("/outreach/status"),
+    enabled: !!user,
+    staleTime: 60_000,
+  });
+  const waiting = status?.replies_waiting ?? 0;
 
   // Close the account menu on an outside click or Escape.
   useEffect(() => {
@@ -63,6 +76,23 @@ export function TopNav({ active }: { active: NavKey }) {
             aria-current={active === link.key ? "page" : undefined}
           >
             {link.label}
+            {link.key === "inbox" && waiting > 0 && (
+              <span
+                className="mono"
+                aria-label={`${waiting} waiting`}
+                style={{
+                  marginLeft: 6,
+                  padding: "1px 6px",
+                  borderRadius: 9,
+                  background: "var(--accent)",
+                  color: "white",
+                  fontSize: 10.5,
+                  fontWeight: 700,
+                }}
+              >
+                {waiting}
+              </span>
+            )}
           </Link>
         ))}
       </nav>

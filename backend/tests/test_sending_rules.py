@@ -1,6 +1,6 @@
 """The send rules, with no database or network."""
 from dataclasses import replace
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 import pytest
 
@@ -17,6 +17,8 @@ from app.outreach.sending import (
     is_suppressed,
     normalize_suppression,
     send_block_reason,
+    follow_up_due_at,
+    replies_fresh,
     smtp_host_problem,
     start_of_local_day,
 )
@@ -53,7 +55,10 @@ def test_everything_in_order_may_send():
         ({"sequence_status": "ready"}, "not been approved"),
         ({"message_status": "draft"}, "not been approved"),
         ({"message_status": "sent"}, "not been approved"),
-        ({"step": 2}, "Follow-ups"),
+        ({"step": 2, "previous_step_sent": False}, "earlier email"),
+        ({"step": 2, "due": False}, "not due yet"),
+        ({"step": 2, "reply_checking": False}, "reply checking"),
+        ({"step": 3, "replies_checked": False}, "not been checked recently"),
         ({"to_email": None}, "No contact email"),
         ({"suppressed": True}, "do-not-contact"),
         ({"profile_complete": False}, "sender details"),
@@ -66,6 +71,44 @@ def test_everything_in_order_may_send():
 )
 def test_each_rule_blocks_on_its_own(change, expected):
     assert expected in send_block_reason(replace(OK, **change))
+
+
+def test_a_due_follow_up_may_send_once_replies_were_checked():
+    assert send_block_reason(replace(OK, step=2)) is None
+    assert send_block_reason(replace(OK, step=3)) is None
+
+
+def test_the_first_email_does_not_depend_on_reply_checking():
+    assert send_block_reason(replace(OK, reply_checking=False, replies_checked=False, due=False, previous_step_sent=False)) is None
+
+
+def test_follow_ups_come_due_three_and_eight_days_after_the_first_email():
+    first = utc(2026, 12, 1, 15, 0)
+    assert follow_up_due_at(1, first, first) is None
+    assert follow_up_due_at(2, None, None) is None
+    assert follow_up_due_at(2, first, first) == utc(2026, 12, 4, 15, 0)
+    assert follow_up_due_at(3, first, utc(2026, 12, 4, 15, 0)) == utc(2026, 12, 9, 15, 0)
+    # A late second email pushes the third, so they are never back to back.
+    assert follow_up_due_at(3, first, utc(2026, 12, 8, 15, 0)) == utc(2026, 12, 10, 15, 0)
+    # An out-of-office reply holds the next one.
+    assert follow_up_due_at(2, first, first, hold_until=utc(2026, 12, 20, 9, 0)) == utc(2026, 12, 20, 9, 0)
+
+
+def test_a_reply_check_counts_for_half_an_hour_and_only_if_it_worked():
+    now = utc(2026, 12, 30, 15, 0)
+    assert replies_fresh(now - timedelta(minutes=10), None, now)
+    assert not replies_fresh(now - timedelta(minutes=45), None, now)
+    assert not replies_fresh(now - timedelta(minutes=10), "could not connect", now)
+    assert not replies_fresh(None, None, now)
+
+
+def test_a_follow_up_is_threaded_onto_the_earlier_emails():
+    email = build_email(
+        from_name="Sam", from_email="sam@ssaye.example", to_email="info@bakery.com", subject="Re: Hello", text="Hi",
+        thread=["<a@ssaye.example>", None, "<b@ssaye.example>"],
+    )
+    assert email["In-Reply-To"] == "<b@ssaye.example>"
+    assert email["References"] == "<a@ssaye.example> <b@ssaye.example>"
 
 
 def test_mock_and_suppression_win_over_everything_else():

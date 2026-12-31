@@ -1,9 +1,9 @@
-# Asks the backend to send approved outreach emails that are due.
+# Asks the backend to read replies and then send the outreach emails that are due.
 # Does nothing until two repository secrets exist:
 #   OUTREACH_RUN_URL    e.g. https://leadfinder-backend.onrender.com/outreach/run-due
 #   OUTREACH_RUN_TOKEN  the same value as OUTREACH_RUN_TOKEN on the backend
 # The backend decides what is actually due (approval, daily limit, sending
-# hours, do-not-contact list), so a late, repeated or skipped run is harmless.
+# hours, do-not-contact list, replies), so a late, repeated or skipped run is harmless.
 name: Outreach send run
 
 on:

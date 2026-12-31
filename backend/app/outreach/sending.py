@@ -33,6 +33,13 @@ ALLOWED_SMTP_PORTS = (465, 587)
 SMTP_TIMEOUT_SECONDS = 20
 # A message locked for sending longer than this was interrupted mid-send.
 SENDING_STALE_AFTER = timedelta(minutes=10)
+# Follow-ups, counted from the day the first email went out.
+FOLLOW_UP_AFTER = {2: timedelta(days=3), 3: timedelta(days=8)}
+# Never two emails of one sequence closer together than this.
+MIN_GAP_BETWEEN_EMAILS = timedelta(days=2)
+# A follow-up is only sent when the inbox was read this recently, so a
+# reply that has already arrived is never missed.
+REPLY_CHECK_FRESH_FOR = timedelta(minutes=30)
 
 EMAIL_RE = re.compile(r"^[^@\s<>\"',;]+@[a-z0-9-]+(\.[a-z0-9-]+)+$", re.I)
 # A host name, not a bare IP address: the last label must be letters.
@@ -117,6 +124,20 @@ def start_of_local_day(now: datetime, tz_name: str | None) -> datetime:
     return local.replace(hour=0, minute=0, second=0, microsecond=0).astimezone(timezone.utc)
 
 
+def follow_up_due_at(
+    step: int, first_sent_at: datetime | None, previous_sent_at: datetime | None, hold_until: datetime | None = None
+) -> datetime | None:
+    """When a follow-up may go out; None while the emails before it haven't."""
+    if step <= 1 or first_sent_at is None or previous_sent_at is None:
+        return None
+    due = max(first_sent_at + FOLLOW_UP_AFTER.get(step, FOLLOW_UP_AFTER[3]), previous_sent_at + MIN_GAP_BETWEEN_EMAILS)
+    return max(due, hold_until) if hold_until else due
+
+
+def replies_fresh(checked_at: datetime | None, error: str | None, now: datetime) -> bool:
+    return checked_at is not None and not error and now - checked_at <= REPLY_CHECK_FRESH_FOR
+
+
 # --- The rules --------------------------------------------------------------
 
 
@@ -137,6 +158,11 @@ class SendContext:
     profile_complete: bool
     to_email: str | None
     suppressed: bool
+    # Follow-ups only (step 2 and 3).
+    previous_step_sent: bool = True
+    due: bool = True
+    reply_checking: bool = True
+    replies_checked: bool = True
 
 
 def send_block_reason(ctx: SendContext) -> str | None:
@@ -146,14 +172,17 @@ def send_block_reason(ctx: SendContext) -> str | None:
         return "This is demo data, not a real organization."
     if ctx.sequence_status != "approved" or ctx.message_status != "approved":
         return "This email has not been approved."
-    if ctx.step != 1:
-        return "Follow-ups are not sent yet."
     if not ctx.to_email:
         return "No contact email."
     if ctx.suppressed:
         return "This address is on your do-not-contact list."
     if not ctx.profile_complete:
         return "Your sender details are incomplete."
+    if ctx.step > 1:
+        if not ctx.previous_step_sent:
+            return "Waiting for the earlier email to go out."
+        if not ctx.due:
+            return "This follow-up is not due yet."
     if not ctx.sending_enabled:
         return "Sending is switched off on the server."
     if not ctx.mailbox_connected:
@@ -164,6 +193,13 @@ def send_block_reason(ctx: SendContext) -> str | None:
         return f"Today's limit of {ctx.daily_limit} emails is reached."
     if not ctx.in_window:
         return "Outside sending hours (weekdays, 9am to 5pm)."
+    if ctx.step > 1:
+        # A follow-up to someone who has already answered is the one thing
+        # this must never send, so it needs a recent look at the inbox.
+        if not ctx.reply_checking:
+            return "Follow-ups need reply checking. Add the inbox details to your mailbox in Settings."
+        if not ctx.replies_checked:
+            return "Replies have not been checked recently, so this follow-up waits for the next check."
     return None
 
 
@@ -177,14 +213,26 @@ def unsubscribe_url(token: str | None) -> str | None:
 
 
 def build_email(
-    *, from_name: str, from_email: str, to_email: str, subject: str, text: str, unsubscribe: str | None = None
+    *,
+    from_name: str,
+    from_email: str,
+    to_email: str,
+    subject: str,
+    text: str,
+    unsubscribe: str | None = None,
+    thread: list[str] | None = None,
 ) -> EmailMessage:
+    """`thread` is the Message-IDs of the emails this one answers, oldest
+    first; it puts the email in the same conversation in the recipient's inbox."""
     message = EmailMessage()
     message["From"] = formataddr((from_name, from_email))
     message["To"] = to_email
     message["Subject"] = " ".join(subject.split())  # no line breaks in a header
     message["Date"] = formatdate(localtime=False)
     message["Message-ID"] = make_msgid(domain=from_email.rsplit("@", 1)[-1])
+    if thread := [i for i in (thread or []) if i]:
+        message["In-Reply-To"] = thread[-1]
+        message["References"] = " ".join(thread)
     if unsubscribe:
         message["List-Unsubscribe"] = f"<{unsubscribe}>"
         message["List-Unsubscribe-Post"] = "List-Unsubscribe=One-Click"
@@ -228,8 +276,12 @@ def smtp_host_problem(host: str, port: int, resolve: Callable[[str], list[str]] 
     mail servers on the standard submission ports are allowed."""
     if port not in ALLOWED_SMTP_PORTS:
         return "The port must be 465 or 587."
+    return public_host_problem(host, "smtp.gmail.com", resolve)
+
+
+def public_host_problem(host: str, example: str, resolve: Callable[[str], list[str]] = _resolve) -> str | None:
     if not DOMAIN_RE.match(host):
-        return "Enter the mail server's name, such as smtp.gmail.com."
+        return f"Enter the mail server's name, such as {example}."
     try:
         addresses = resolve(host)
     except (OSError, UnicodeError):

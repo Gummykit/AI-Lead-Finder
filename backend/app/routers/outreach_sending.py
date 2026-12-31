@@ -1,9 +1,7 @@
-"""Outreach agent, phase 2: reviewing and approving drafts, the mailbox
-emails are sent from, the do-not-contact list, and the unsubscribe page.
+"""Outreach agent: reviewing and approving drafts, the mailbox emails are
+sent from, the do-not-contact list, and the unsubscribe page.
 
-Only the first email of an approved sequence is sent in this phase.
-Follow-ups wait for reply detection (phase 3), so nobody who has already
-answered gets chased.
+Replies and the answers to them live in outreach_replies.py.
 
 These endpoints are plain `def`s on the sync session: they share the send
 job's planning code, and FastAPI runs them in its thread pool.
@@ -24,6 +22,7 @@ from app.deps import get_current_user
 from app.models.lead import Lead
 from app.models.outreach import Mailbox, OutreachMessage, OutreachSequence, SenderProfile, Suppression
 from app.models.user import User
+from app.outreach.inbox import IMAP_PORT, ImapAccount, ImapReader, InboxReader, InboxUnavailable, default_imap_host, imap_host_problem
 from app.outreach.pipeline import DraftMessage, blocking_problems, code_checks, render_footer
 from app.outreach.sending import (
     EMAIL_RE,
@@ -54,6 +53,7 @@ from app.schemas.outreach import (
     SuppressionOut,
 )
 from app.tasks.outreach_tasks import sender_facts
+from app.tasks.reply_tasks import check_replies_for_owner
 from app.tasks.send_tasks import (
     apply_unsubscribe,
     mark_contacted,
@@ -61,6 +61,7 @@ from app.tasks.send_tasks import (
     primary_email,
     profile_complete,
     send_due,
+    send_due_only,
     suppression_set,
 )
 
@@ -80,6 +81,10 @@ def sync_db() -> Generator[Session, None, None]:
 
 def get_transport() -> Transport:
     return SmtpTransport()
+
+
+def get_inbox_reader() -> InboxReader:
+    return ImapReader()
 
 
 def _conflict(detail: str) -> HTTPException:
@@ -301,18 +306,24 @@ def send_due_now(
     background_tasks: BackgroundTasks,
     db: Session = Depends(sync_db),
     current_user: User = Depends(get_current_user),
+    reader: InboxReader = Depends(get_inbox_reader),
 ):
-    """Starts a send run for this user's approved emails."""
+    """Starts a send run for this user's approved emails. The inbox is read
+    first, because a due follow-up may only go out after a fresh look for replies."""
+    mailbox = db.get(Mailbox, current_user.id)
+    if mailbox is not None and mailbox.imap_host:
+        check_replies_for_owner(db, current_user.id, reader=reader)
     out = _plan_out(db, current_user)
     if out.will_send:
-        background_tasks.add_task(send_due, str(current_user.id))
+        background_tasks.add_task(send_due_only, str(current_user.id))
     return out
 
 
 @router.post("/outreach/run-due", status_code=status.HTTP_202_ACCEPTED)
 def run_due(background_tasks: BackgroundTasks, x_run_token: str = Header(default="")):
-    """For a scheduler (see .github/workflows/outreach-run.yml): sends what
-    is due for every connected mailbox. Protected by OUTREACH_RUN_TOKEN."""
+    """For a scheduler (see .github/workflows/outreach-run.yml): for every
+    connected mailbox, reads replies and then sends what is due. Protected
+    by OUTREACH_RUN_TOKEN."""
     expected = settings.outreach_run_token
     if not expected:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Not found")
@@ -360,6 +371,9 @@ def _mailbox_out(mailbox: Mailbox | None) -> MailboxOut:
         paused=mailbox.paused,
         last_error=mailbox.last_error,
         verified_at=mailbox.verified_at,
+        imap_host=mailbox.imap_host or "",
+        replies_checked_at=mailbox.replies_checked_at,
+        reply_check_error=mailbox.reply_check_error,
     )
 
 
@@ -390,8 +404,10 @@ def put_mailbox(
     db: Session = Depends(sync_db),
     current_user: User = Depends(get_current_user),
     transport: Transport = Depends(get_transport),
+    reader: InboxReader = Depends(get_inbox_reader),
 ):
-    """Saves the mailbox after signing in to it once to prove the details work."""
+    """Saves the mailbox after signing in to it once, for sending and for
+    reading replies, to prove the details work."""
     email = payload.email.strip().lower()
     host = payload.smtp_host.strip().lower()
     username = payload.smtp_username.strip() or email
@@ -401,6 +417,14 @@ def put_mailbox(
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Unknown time zone.")
     if problem := smtp_host_problem(host, payload.smtp_port):
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=problem)
+    imap_host = payload.imap_host.strip().lower() or default_imap_host(host)
+    if not imap_host:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Enter the inbox (IMAP) server for this mailbox, such as imap.example.com. It is needed to see replies.",
+        )
+    if problem := imap_host_problem(imap_host, IMAP_PORT):
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=f"Inbox server: {problem}")
 
     mailbox = db.get(Mailbox, current_user.id)
     password = payload.password.strip() or (decrypt_password(mailbox.password_encrypted) if mailbox else None)
@@ -414,6 +438,12 @@ def put_mailbox(
         transport.verify(SmtpAccount(host=host, port=payload.smtp_port, username=username, password=password))
     except NotSent as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+    try:
+        reader.open(ImapAccount(host=imap_host, port=IMAP_PORT, username=username, password=password)).close()
+    except InboxUnavailable as exc:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST, detail=f"Sending works, but replies can't be read: {exc}"
+        ) from exc
 
     now = datetime.now(timezone.utc)
     if mailbox is None:
@@ -430,6 +460,9 @@ def put_mailbox(
     mailbox.last_error = None
     mailbox.verified_at = now
     mailbox.updated_at = now
+    mailbox.imap_host = imap_host
+    mailbox.imap_port = IMAP_PORT
+    mailbox.reply_check_error = None
     db.commit()
     return _mailbox_out(mailbox)
 

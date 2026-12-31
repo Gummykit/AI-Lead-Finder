@@ -5,8 +5,21 @@ from typing import Literal
 from pydantic import BaseModel, Field
 
 SequenceStatus = Literal[
-    "preparing", "ready", "approved", "rejected", "stopped", "no_contact", "needs_info", "duplicate", "failed"
+    "preparing",
+    "ready",
+    "approved",
+    "replied",
+    "finished",
+    "rejected",
+    "stopped",
+    "no_contact",
+    "needs_info",
+    "duplicate",
+    "failed",
 ]
+ReplyKind = Literal["human", "auto_reply", "bounce"]
+ReplyCategory = Literal["interested", "question", "not_now", "wrong_person", "not_interested", "unsubscribe"]
+AnswerStatus = Literal["draft", "sending", "sent", "unclear", "failed"]
 MessageStatus = Literal["draft", "approved", "sending", "sent", "unclear", "failed", "cancelled"]
 
 
@@ -37,6 +50,13 @@ class OutreachStatusOut(BaseModel):
     sent_today: int = 0
     in_send_window: bool = False
     unsubscribe_links: bool = False
+    # Replies (phase 3)
+    reply_checking: bool = False
+    replies_checked_at: datetime | None = None
+    reply_check_error: str | None = None
+    reply_ai_enabled: bool = False
+    # Replies from people that are still waiting for the user.
+    replies_waiting: int = 0
 
 
 class ContactOut(BaseModel):
@@ -59,6 +79,8 @@ class MessageOut(BaseModel):
     sent_at: datetime | None = None
     to_email: str | None = None
     send_error: str | None = None
+    # For an approved follow-up that hasn't gone out: the earliest it will.
+    due_at: datetime | None = None
 
 
 class ProblemOut(BaseModel):
@@ -80,8 +102,12 @@ class SequenceOut(BaseModel):
     llm_model: str | None
     llm_calls: int
     approved_at: datetime | None = None
-    # For an approved sequence whose first email hasn't gone out: why it is waiting.
+    # For an approved sequence: why its next email is waiting, and which one that is.
     hold_reason: str | None = None
+    next_step: int | None = None
+    # Set by an out-of-office reply: follow-ups wait until then.
+    hold_until: datetime | None = None
+    reply_count: int = 0
     created_at: datetime
     updated_at: datetime
 
@@ -118,6 +144,9 @@ class MailboxIn(BaseModel):
     daily_limit: int = Field(default=10, ge=1, le=50)
     timezone: str = Field(default="America/New_York", max_length=64)
     paused: bool = False
+    # Where replies are read (IMAP, port 993, same sign-in). Left empty, it
+    # is worked out from the sending server where that is possible.
+    imap_host: str = Field(default="", max_length=253)
 
 
 class MailboxOut(BaseModel):
@@ -131,6 +160,9 @@ class MailboxOut(BaseModel):
     paused: bool = False
     last_error: str | None = None
     verified_at: datetime | None = None
+    imap_host: str = ""
+    replies_checked_at: datetime | None = None
+    reply_check_error: str | None = None
 
 
 class PauseIn(BaseModel):
@@ -164,3 +196,43 @@ class SendPlanOut(BaseModel):
     # First emails a send run would send right now, and the ones it would hold back.
     will_send: int
     held: list[SendHeld]
+
+
+class ReplyOut(BaseModel):
+    id: uuid.UUID
+    sequence_id: uuid.UUID
+    lead_id: uuid.UUID
+    org_name: str
+    kind: ReplyKind
+    from_email: str
+    from_name: str
+    subject: str
+    body: str
+    received_at: datetime
+    opted_out: bool
+    category: ReplyCategory | None
+    summary: str | None
+    handled: bool
+    answer_body: str
+    # True while the answer text is the model's suggestion, unedited.
+    answer_suggested: bool
+    answer_status: AnswerStatus
+    answer_sent_at: datetime | None
+    answer_error: str | None
+    # Why an answer can't be sent to this person right now, if it can't.
+    answer_blocked: str | None = None
+
+
+class AnswerEditIn(BaseModel):
+    body: str = Field(max_length=6000)
+
+
+class HandledIn(BaseModel):
+    handled: bool
+
+
+class ReplyCheckOut(BaseModel):
+    ok: bool
+    new: int
+    error: str | None
+    checked_at: datetime | None

@@ -109,7 +109,11 @@ export function LeadDetail() {
         ? "Withdraw the approval to prepare again"
         : sequence?.status === "stopped"
           ? "This outreach has ended and can't be prepared again"
-          : undefined;
+          : sequence?.status === "replied"
+            ? "They have replied, so this outreach can't be prepared again"
+            : sequence?.status === "finished"
+              ? "Every email was sent, so this outreach can't be prepared again"
+              : undefined;
   const prepareDisabled = preparing || !!prepareBlockedReason;
 
   return (

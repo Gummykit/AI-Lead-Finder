@@ -30,10 +30,14 @@ design.
   email plus two follow-ups. Every research claim must carry a quote found on a fetched page,
   and drafts are checked for placeholders, links, length and unsupported claims. Enter sender
   details under Settings first.
-- **Approving and sending (phase 2)**: drafts are reviewed on the Outreach page, where you
-  can edit, approve or reject them. An approved **first email** is sent from your own mailbox;
-  follow-ups are approved with it but are not sent yet (that waits for reply detection, so
-  nobody who has already answered gets chased). See "Sending outreach email" below.
+- **Approving and sending**: drafts are reviewed on the Outreach page, where you can edit,
+  approve or reject them. An approved first email is sent from your own mailbox, with
+  follow-ups about three and eight days later in the same conversation. See "Sending outreach
+  email" below.
+- **Replies**: the mailbox is read for answers before every send run. A reply stops the
+  sequence, a bounce or a request to stop also blocks the address, and an out-of-office only
+  delays the next follow-up. Replies appear on the Inbox page, where you write and send the
+  answer yourself. See "Follow-ups and replies" below.
 - **Still mocked**: Search Planner (query generation), Deduplication, Qualification and
   Scoring run against seeded generator functions rather than model calls, even when discovery
   itself is live, and the research shown before outreach is prepared is a template. See
@@ -57,9 +61,9 @@ GEMINI_API_KEY=...           # LLM_API_KEY for the other providers
 
 A Gemini key from [aistudio.google.com](https://aistudio.google.com) has a free tier. On that
 tier Google may use prompts to improve its products and reviewers may read them, so it suits
-the current phase (public website text plus your own sender details) but not later phases that
-process replies from real people. Each lead takes three model calls, or five when the first
-draft needs a rewrite.
+drafting (public website text plus your own sender details) but not reading replies from real
+people; that part is behind its own switch, `REPLY_AI_ENABLED`, and is off by default. Each
+lead takes three model calls, or five when the first draft needs a rewrite.
 
 ### Sending outreach email
 
@@ -90,12 +94,48 @@ Rules checked in code immediately before every send (`backend/app/outreach/sendi
 Every email carries the sender's postal address, a reply-to-opt-out line and an unsubscribe
 link (`/u/<token>` on the backend, which asks for confirmation before acting).
 
+### Follow-ups and replies
+
+Replies are read over IMAP (port 993) with the same app password, from the inbox server saved
+with the mailbox (worked out automatically for Gmail and Outlook). The inbox is opened
+read-only: nothing is marked as read, moved or deleted. Only a few header fields of recent
+messages are fetched, and a message is downloaded and stored only when it answers one of the
+emails this app sent (`backend/app/outreach/inbox.py`, `backend/app/tasks/reply_tasks.py`).
+
+What an incoming message does is decided in code, before any model sees it:
+
+- **A person replied**: the sequence stops, its unsent follow-ups are cancelled and the lead
+  moves to Responded.
+- **They asked to stop** ("no thanks", "unsubscribe", "remove me" and similar, judged only on
+  their own words and never on our quoted footer): the same, plus every address involved goes
+  on the do-not-contact list.
+- **A bounce**: the sequence stops and the address goes on the do-not-contact list.
+- **An automatic reply** (out of office): the next follow-up waits four more days.
+
+A follow-up is sent only when the email before it went out, it is due, and the inbox was read
+successfully within the last 30 minutes. If the inbox can't be read, follow-ups hold; first
+emails are unaffected. Follow-ups count towards the daily limit and are sent before new first
+emails. Replies that land in the spam folder are not seen, so check it now and then.
+
+An answer to a reply is never sent automatically. On the Inbox page you write it (or edit a
+suggestion) and press send; it goes out once, in the same conversation, and is refused while
+sending is off or paused, or when the person is on the do-not-contact list.
+
+```
+REPLY_AI_ENABLED=false   # true: the LLM also sorts each reply and suggests an answer
+```
+
+Leave `REPLY_AI_ENABLED` off unless the model provider's terms allow sending it other people's
+messages (a paid tier, or a model you run yourself). With it off, replies are still detected
+and still stop sequences; they are simply shown unsorted, without a suggested answer.
+
 When are emails sent? A send run starts when you approve, when you press "Send due emails
 now", and when a scheduler calls `POST /outreach/run-due` with the `X-Run-Token` header.
+Each run reads replies first and sends second.
 `.github/workflows/outreach-run.yml` does that every 15 minutes on weekdays once you add two
 repository secrets: `OUTREACH_RUN_URL` (e.g. `https://<backend>/outreach/run-due`) and
-`OUTREACH_RUN_TOKEN`. Without a scheduler, emails approved outside sending hours wait until
-someone presses the button.
+`OUTREACH_RUN_TOKEN`. Without a scheduler, emails approved outside sending hours, due
+follow-ups and new replies all wait until someone presses the button.
 
 To see what a run would do without sending anything, call `GET /outreach/send-preview`, or
 use "Send a test to myself" on a draft to receive the exact email in your own inbox.
