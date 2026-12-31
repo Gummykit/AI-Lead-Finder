@@ -105,14 +105,18 @@ SMTP and IMAP servers with a short-lived token (`backend/app/outreach/microsoft.
 This needs a one-time app registration, which is free:
 
 1. In the [Azure portal](https://portal.azure.com), open **App registrations** → **New
-   registration**. Supported account types: **Personal Microsoft accounts only**.
+   registration**. Supported account types: **Any Entra ID tenant + personal Microsoft
+   accounts** (or **Personal Microsoft accounts only** if no work account will ever connect).
 2. Redirect URI: platform **Web**, address `<backend address>/oauth/microsoft/callback`
    (for local use, `http://localhost:8000/oauth/microsoft/callback`).
 3. Copy the **Application (client) ID** into `MICROSOFT_CLIENT_ID`.
 4. Under **Certificates & secrets**, create a client secret and copy its **Value** into
    `MICROSOFT_CLIENT_SECRET`. It expires (two years at most); create a new one before then.
 
-`MICROSOFT_TENANT` stays `consumers` for a personal-accounts registration. Locally,
+Set `MICROSOFT_TENANT=common` for the first account type and `consumers` for the second.
+An address at an organization's own domain is a work account: its Microsoft 365 admin must
+have "Authenticated SMTP" and "IMAP" switched on for that mailbox (admin center → the user →
+Mail → Manage email apps), and may need to approve the app once. Locally,
 `PUBLIC_API_URL=http://localhost:8000` must also be set. Outlook's servers replace an email's
 Message-ID with their own; the app records the one they report so follow-ups still land in the
 same conversation.

@@ -125,16 +125,18 @@ def microsoft_callback(
     token = tokens.access_token
     try:
         transport.verify(
-            SmtpAccount(host=microsoft.SMTP_HOST, port=microsoft.SMTP_PORT, username=tokens.email, password="", token_source=lambda: token)
+            SmtpAccount(host=tokens.smtp_host, port=microsoft.SMTP_PORT, username=tokens.email, password="", token_source=lambda: token)
         )
     except NotSent as exc:
-        return _back(return_to, mailbox_error=f"Signed in, but sending is not possible: {exc}")
+        hint = "" if tokens.personal else " For a work account, an admin must turn on “Authenticated SMTP” for this mailbox in the Microsoft 365 admin center."
+        return _back(return_to, mailbox_error=f"Signed in, but sending is not possible: {exc}{hint}")
     try:
         reader.open(
             ImapAccount(host=microsoft.IMAP_HOST, port=IMAP_PORT, username=tokens.email, password="", token_source=lambda: token)
         ).close()
     except InboxUnavailable as exc:
-        return _back(return_to, mailbox_error=f"Signed in and sending works, but replies can't be read: {exc}")
+        hint = "" if tokens.personal else " For a work account, an admin must turn on “IMAP” for this mailbox in the Microsoft 365 admin center."
+        return _back(return_to, mailbox_error=f"Signed in and sending works, but replies can't be read: {exc}{hint}")
 
     now = datetime.now(timezone.utc)
     mailbox = db.get(Mailbox, owner_id)
@@ -143,7 +145,7 @@ def microsoft_callback(
         db.add(mailbox)
     mailbox.provider = "microsoft"
     mailbox.email = tokens.email
-    mailbox.smtp_host = microsoft.SMTP_HOST
+    mailbox.smtp_host = tokens.smtp_host
     mailbox.smtp_port = microsoft.SMTP_PORT
     mailbox.smtp_username = tokens.email
     mailbox.password_encrypted = encrypt_password(tokens.refresh_token)

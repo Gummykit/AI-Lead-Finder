@@ -392,3 +392,24 @@ def test_an_outlook_address_cannot_be_connected_with_a_password(db, owner, clien
     for host in ("smtp.office365.com", "smtp-mail.outlook.com"):
         refused = client.put("/settings/mailbox", json={"email": "sam@outlook.com", "smtp_host": host, "smtp_port": 587, "password": "abcd"})
         assert refused.status_code == 400 and "Connect with Microsoft" in refused.json()["detail"]
+
+
+def test_a_work_account_sends_through_the_microsoft_365_server(db, owner, client, monkeypatch):  # noqa: F811
+    work = id_token(preferred_username="Info@Company.example", tid="11111111-2222-3333-4444-555555555555")
+    http, _ = token_server(body={"access_token": "AT", "refresh_token": "RT", "expires_in": 3600, "id_token": work})
+    tokens = microsoft.exchange_code("code", http)
+    assert tokens.email == "info@company.example" and not tokens.personal and tokens.smtp_host == "smtp.office365.com"
+    personal = id_token(email="sam@outlook.com", tid=microsoft.PERSONAL_TENANT_ID)
+    http, _ = token_server(body={"access_token": "AT", "refresh_token": "RT", "expires_in": 3600, "id_token": personal})
+    assert microsoft.exchange_code("code", http).smtp_host == "smtp-mail.outlook.com"
+
+    monkeypatch.setattr(microsoft, "exchange_code", lambda code, http=None: tokens)
+    assert callback(client, state=start(client), code="x").headers["location"].endswith("mailbox=connected")
+    mailbox = db.get(Mailbox, owner.id)
+    assert mailbox.smtp_host == "smtp.office365.com" and mailbox.email == "info@company.example" and mailbox.provider == "microsoft"
+    assert client.transport.verified[-1].host == "smtp.office365.com"
+
+    # When the organization has not allowed it, the message says what to switch on.
+    client.transport.fail_with = NotSent("The mail server rejected the sign-in.", mailbox_problem=True)
+    refused = parse_qs(urlsplit(callback(client, state=start(client), code="x").headers["location"]).query)["mailbox_error"][0]
+    assert "Authenticated SMTP" in refused

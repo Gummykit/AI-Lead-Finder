@@ -440,7 +440,7 @@ def put_mailbox(
         mailbox.updated_at = datetime.now(timezone.utc)
         db.commit()
         return _mailbox_out(mailbox)
-    if host in (microsoft.SMTP_HOST, "smtp.office365.com"):
+    if host in (microsoft.SMTP_HOST, microsoft.WORK_SMTP_HOST):
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Outlook mailboxes no longer accept an app password. Use “Connect with Microsoft” instead.",

@@ -56,8 +56,10 @@ services:
         sync: false
       - key: MICROSOFT_CLIENT_SECRET
         sync: false
+      # common = work, school and personal accounts; consumers = personal only.
+      # Must match the account types chosen in the app registration.
       - key: MICROSOFT_TENANT
-        value: consumers
+        value: common
 
   - type: web
     name: leadfinder-frontend
