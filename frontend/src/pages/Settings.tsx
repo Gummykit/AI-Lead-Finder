@@ -262,9 +262,10 @@ const secondaryButtonStyle: React.CSSProperties = {
 
 type Provider = "gmail" | "outlook" | "other";
 
-const PROVIDERS: Record<Exclude<Provider, "other">, { host: string; port: number; imap: string }> = {
+// Outlook is not here: Microsoft no longer accepts app passwords, so an
+// Outlook mailbox is connected by signing in with Microsoft instead.
+const PROVIDERS: Record<"gmail", { host: string; port: number; imap: string }> = {
   gmail: { host: "smtp.gmail.com", port: 465, imap: "imap.gmail.com" },
-  outlook: { host: "smtp.office365.com", port: 587, imap: "outlook.office365.com" },
 };
 
 const TIME_ZONES = [
@@ -307,9 +308,9 @@ const EMPTY_MAILBOX: MailboxForm = {
 };
 
 function providerOf(mailbox: Mailbox): Provider {
+  if (mailbox.provider === "microsoft") return "outlook";
   if (!mailbox.smtp_host) return "gmail";
   if (mailbox.smtp_host === PROVIDERS.gmail.host) return "gmail";
-  if (mailbox.smtp_host === PROVIDERS.outlook.host) return "outlook";
   return "other";
 }
 
@@ -335,6 +336,18 @@ function MailboxCard() {
   const queryClient = useQueryClient();
   const [form, setForm] = useState<MailboxForm>(EMPTY_MAILBOX);
   const [dirty, setDirty] = useState(false);
+  // Set when the browser comes back from signing in with Microsoft.
+  const [signIn, setSignIn] = useState<{ ok: boolean; message: string } | null>(null);
+
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    const failed = params.get("mailbox_error");
+    if (params.get("mailbox") === "connected") setSignIn({ ok: true, message: "Mailbox connected with Microsoft." });
+    else if (failed) setSignIn({ ok: false, message: failed });
+    else return;
+    // Drop the result from the address so a reload doesn't show it again.
+    window.history.replaceState(null, "", window.location.pathname);
+  }, []);
 
   const {
     data: mailbox,
@@ -382,8 +395,16 @@ function MailboxCard() {
     },
   });
 
+  const microsoftMutation = useMutation<{ url: string }, ApiError>({
+    mutationFn: () => api.post<{ url: string }>("/settings/mailbox/microsoft/start", { return_to: window.location.origin }),
+    // Off to Microsoft; it sends the browser back here when done.
+    onSuccess: ({ url }) => window.location.assign(url),
+  });
+
   const connected = !!mailbox?.connected;
-  const busy = isLoading || saveMutation.isPending || disconnectMutation.isPending;
+  const busy = isLoading || saveMutation.isPending || disconnectMutation.isPending || microsoftMutation.isPending || microsoftMutation.isSuccess;
+  const isOutlook = form.provider === "outlook";
+  const viaMicrosoft = connected && mailbox?.provider === "microsoft";
 
   const change = (patch: Partial<MailboxForm>) => {
     setForm((f) => ({ ...f, ...patch }));
@@ -395,7 +416,23 @@ function MailboxCard() {
   const onSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     testMutation.reset();
-    const preset = form.provider === "other" ? null : PROVIDERS[form.provider];
+    if (isOutlook) {
+      // Signed in with Microsoft: only the limit and time zone can change here.
+      if (!viaMicrosoft || !mailbox) return;
+      saveMutation.mutate({
+        email: mailbox.email,
+        smtp_host: mailbox.smtp_host,
+        smtp_port: mailbox.smtp_port,
+        smtp_username: "",
+        password: "",
+        daily_limit: Number(form.dailyLimit),
+        timezone: form.timezone,
+        imap_host: mailbox.imap_host,
+        paused: mailbox.paused,
+      });
+      return;
+    }
+    const preset = form.provider === "gmail" ? PROVIDERS.gmail : null;
     saveMutation.mutate({
       email: form.email.trim(),
       smtp_host: preset ? preset.host : form.host.trim(),
@@ -428,7 +465,10 @@ function MailboxCard() {
           </div>
         )}
       </div>
-      <div style={cardIntroStyle}>Outreach is sent from your own mailbox. Use an app password, not your normal password.</div>
+      <div style={cardIntroStyle}>
+        Outreach is sent from your own mailbox. Gmail and most others use an app password, not your normal password; Outlook signs in with
+        Microsoft.
+      </div>
 
       {loadError ? (
         <div role="alert" style={{ fontSize: 13, color: "var(--danger)" }}>
@@ -436,6 +476,24 @@ function MailboxCard() {
         </div>
       ) : (
         <form onSubmit={onSubmit} style={{ display: "flex", flexDirection: "column", gap: 18 }}>
+          {signIn && (
+            <div
+              role={signIn.ok ? "status" : "alert"}
+              style={{
+                background: signIn.ok ? "var(--good-soft, var(--surface-2))" : "var(--danger-soft)",
+                border: `1px solid ${signIn.ok ? "var(--border)" : "var(--danger-border)"}`,
+                borderRadius: 10,
+                padding: "10px 14px",
+                fontSize: 13,
+                lineHeight: 1.5,
+                color: "var(--text)",
+                overflowWrap: "anywhere",
+              }}
+            >
+              {signIn.ok ? `✓ ${signIn.message}` : `Microsoft sign-in didn't finish: ${signIn.message}`}
+            </div>
+          )}
+
           {mailbox?.last_error && (
             <div
               role="alert"
@@ -485,7 +543,7 @@ function MailboxCard() {
               style={inputStyle}
             >
               <option value="gmail">Gmail</option>
-              <option value="outlook">Outlook / Microsoft 365</option>
+              <option value="outlook">Outlook / Hotmail (Microsoft sign-in)</option>
               <option value="other">Other</option>
             </select>
             {form.provider === "gmail" && (
@@ -554,6 +612,51 @@ function MailboxCard() {
             </>
           )}
 
+          {isOutlook && (
+            <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+              <div style={{ fontSize: 13.5, lineHeight: 1.55, color: "var(--text)" }}>
+                {viaMicrosoft && mailbox ? (
+                  <>
+                    Signed in with Microsoft as <strong style={{ overflowWrap: "anywhere" }}>{mailbox.email}</strong>.
+                  </>
+                ) : (
+                  "Microsoft no longer accepts app passwords. Sign in with Microsoft and allow this app to send email and read replies for you."
+                )}
+              </div>
+              <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: 10 }}>
+                <button
+                  type="button"
+                  disabled={busy || !mailbox?.microsoft_available}
+                  onClick={() => {
+                    setSignIn(null);
+                    microsoftMutation.mutate();
+                  }}
+                  className={viaMicrosoft ? undefined : "btn-primary"}
+                  style={viaMicrosoft ? secondaryButtonStyle : { ...primaryButtonStyle, marginTop: 0, width: "auto", padding: "11px 26px" }}
+                >
+                  {microsoftMutation.isPending || microsoftMutation.isSuccess
+                    ? "Opening Microsoft…"
+                    : viaMicrosoft
+                      ? "Sign in again"
+                      : "Connect with Microsoft"}
+                </button>
+              </div>
+              {mailbox && !mailbox.microsoft_available && (
+                <div style={helperStyle}>Microsoft sign-in isn't set up on the server yet. The person who runs it has to add the Microsoft app details first.</div>
+              )}
+              <div style={helperStyle}>
+                The app can send email and read your inbox to spot replies. It never changes, moves or deletes anything in your inbox.
+              </div>
+              {microsoftMutation.isError && (
+                <div role="alert" style={{ fontSize: 13, color: "var(--danger)", lineHeight: 1.5, overflowWrap: "anywhere" }}>
+                  {microsoftMutation.error.message}
+                </div>
+              )}
+            </div>
+          )}
+
+          {!isOutlook && (
+          <>
           <div style={fieldStyle}>
             <label htmlFor="mailbox-imap" style={labelStyle}>
               Inbox server (IMAP)
@@ -566,7 +669,7 @@ function MailboxCard() {
               placeholder="imap.example.com"
               autoCapitalize="none"
               spellCheck={false}
-              value={form.provider === "other" ? form.imapHost : PROVIDERS[form.provider].imap}
+              value={form.provider === "other" ? form.imapHost : PROVIDERS.gmail.imap}
               onChange={(e) => change({ imapHost: e.target.value })}
               aria-describedby="mailbox-imap-help"
               style={form.provider === "other" ? inputStyle : { ...inputStyle, color: "var(--text-soft)" }}
@@ -610,7 +713,10 @@ function MailboxCard() {
               style={inputStyle}
             />
           </div>
+          </>
+          )}
 
+          {(!isOutlook || viaMicrosoft) && (
           <div className="stack-sm" style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 16 }}>
             <div style={fieldStyle}>
               <label htmlFor="mailbox-limit" style={labelStyle}>
@@ -656,16 +762,20 @@ function MailboxCard() {
               </div>
             </div>
           </div>
+          )}
 
+          {(!isOutlook || viaMicrosoft || mailbox?.email) && (
           <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: 10, paddingTop: 18, borderTop: "1px solid var(--border)" }}>
-            <button
-              type="submit"
-              disabled={busy}
-              className="btn-primary"
-              style={{ ...primaryButtonStyle, marginTop: 0, width: "auto", padding: "11px 26px" }}
-            >
-              {saveMutation.isPending ? "Checking…" : connected ? "Save" : "Connect mailbox"}
-            </button>
+            {(!isOutlook || viaMicrosoft) && (
+              <button
+                type="submit"
+                disabled={busy}
+                className="btn-primary"
+                style={{ ...primaryButtonStyle, marginTop: 0, width: "auto", padding: "11px 26px" }}
+              >
+                {saveMutation.isPending ? "Checking…" : connected ? "Save" : "Connect mailbox"}
+              </button>
+            )}
             {connected && (
               <button type="button" disabled={busy || testMutation.isPending} onClick={() => testMutation.mutate()} style={secondaryButtonStyle}>
                 {testMutation.isPending ? "Sending…" : "Send test email"}
@@ -677,9 +787,12 @@ function MailboxCard() {
               </button>
             )}
           </div>
+          )}
 
           <div role="status" aria-live="polite" style={{ fontSize: 13, lineHeight: 1.5, overflowWrap: "anywhere" }}>
-            {saveMutation.isSuccess && <span style={{ color: "var(--good)", fontWeight: 700 }}>✓ Mailbox connected</span>}
+            {saveMutation.isSuccess && (
+              <span style={{ color: "var(--good)", fontWeight: 700 }}>{viaMicrosoft ? "✓ Saved" : "✓ Mailbox connected"}</span>
+            )}
             {testMutation.isSuccess && mailbox && (
               <span style={{ color: "var(--good)", fontWeight: 700 }}>Test email sent to {mailbox.email}</span>
             )}

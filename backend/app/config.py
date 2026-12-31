@@ -54,6 +54,15 @@ class Settings(BaseSettings):
     # for training: a reply is another person's message.
     reply_ai_enabled: bool = False
 
+    # --- Microsoft sign-in for Outlook mailboxes ---
+    # From an app registration in the Azure portal (see the README). The
+    # redirect address registered there must be <public API URL>/oauth/microsoft/callback.
+    microsoft_client_id: str | None = None
+    microsoft_client_secret: str | None = None
+    # "consumers" for personal accounts (outlook.com, hotmail.com, live.com);
+    # "common" if the registration also allows work and school accounts.
+    microsoft_tenant: str = "consumers"
+
     @property
     def public_url(self) -> str | None:
         url = self.public_api_url or self.render_external_url

@@ -289,6 +289,10 @@ export interface Mailbox {
   imap_host: string;
   replies_checked_at: string | null;
   reply_check_error: string | null;
+  // smtp = app password; microsoft = signed in with Microsoft.
+  provider: "smtp" | "microsoft";
+  // Whether the server is set up for "Connect with Microsoft".
+  microsoft_available: boolean;
 }
 
 export type ReplyKind = "human" | "auto_reply" | "bounce";

@@ -163,6 +163,10 @@ class MailboxOut(BaseModel):
     imap_host: str = ""
     replies_checked_at: datetime | None = None
     reply_check_error: str | None = None
+    # smtp = app password; microsoft = signed in with Microsoft.
+    provider: Literal["smtp", "microsoft"] = "smtp"
+    # Whether this server is set up for "Connect with Microsoft".
+    microsoft_available: bool = False
 
 
 class PauseIn(BaseModel):
@@ -236,3 +240,12 @@ class ReplyCheckOut(BaseModel):
     new: int
     error: str | None
     checked_at: datetime | None
+
+
+class MicrosoftStartIn(BaseModel):
+    # The address of the page to come back to, e.g. https://app.example.com
+    return_to: str = Field(max_length=300)
+
+
+class MicrosoftStartOut(BaseModel):
+    url: str

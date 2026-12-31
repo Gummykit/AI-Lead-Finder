@@ -22,12 +22,12 @@ from app.db import get_sync_db
 from app.models.crm import CrmLeadState, CrmStatusHistory
 from app.models.lead import Lead
 from app.models.outreach import Contact, Mailbox, OutreachMessage, OutreachSequence, SenderProfile, Suppression
+from app.outreach.accounts import smtp_account
 from app.outreach.pipeline import render_footer
 from app.outreach.sending import (
     SENDING_STALE_AFTER,
     NotSent,
     SendContext,
-    SmtpAccount,
     SmtpTransport,
     Transport,
     Unclear,
@@ -251,15 +251,10 @@ def _send_one(db: Session, decision: Decision, mailbox: Mailbox, profile: Sender
         unsubscribe=link,
         thread=decision.thread,
     )
-    account = SmtpAccount(
-        host=mailbox.smtp_host,
-        port=mailbox.smtp_port,
-        username=mailbox.smtp_username,
-        password=decrypt_password(mailbox.password_encrypted) or "",
-    )
+    account = smtp_account(db, mailbox)
 
     try:
-        transport.send(account, email)
+        assigned_id = transport.send(account, email)
     except NotSent as exc:
         if exc.mailbox_problem:
             # Not this email's fault: put it back and stop the run.
@@ -299,7 +294,7 @@ def _send_one(db: Session, decision: Decision, mailbox: Mailbox, profile: Sender
     message.sent_at = now
     message.to_email = decision.to_email
     message.sent_text = text
-    message.smtp_message_id = email["Message-ID"]
+    message.smtp_message_id = assigned_id or email["Message-ID"]
     mailbox.last_error = None
     sequence.updated_at = message.sent_at
     mark_contacted(db, lead.id, sequence.owner_id, message.sent_at)

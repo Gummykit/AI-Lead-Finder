@@ -50,6 +50,14 @@ services:
       # answer. Keep "false" on a free model tier; replies still stop sequences.
       - key: REPLY_AI_ENABLED
         value: "false"
+      # Only needed for Outlook / Hotmail mailboxes: from an app registration
+      # in the Azure portal (see "Outlook mailboxes" in the README).
+      - key: MICROSOFT_CLIENT_ID
+        sync: false
+      - key: MICROSOFT_CLIENT_SECRET
+        sync: false
+      - key: MICROSOFT_TENANT
+        value: consumers
 
   - type: web
     name: leadfinder-frontend

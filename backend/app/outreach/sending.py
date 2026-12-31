@@ -240,12 +240,25 @@ def build_email(
     return message
 
 
+class TokenUnavailable(Exception):
+    """A sign-in token could not be obtained (see app/outreach/microsoft.py)."""
+
+
 @dataclass
 class SmtpAccount:
     host: str
     port: int
     username: str
     password: str
+    # Set for a mailbox that signs in with a token instead of a password.
+    token_source: Callable[[], str] | None = None
+    # Outlook's servers replace our Message-ID with their own and report it
+    # in their final answer; follow-ups must reference that one.
+    server_assigns_id: bool = False
+
+
+def xoauth2(username: str, token: str) -> str:
+    return f"user={username}\x01auth=Bearer {token}\x01\x01"
 
 
 class NotSent(Exception):
@@ -264,7 +277,9 @@ class Unclear(Exception):
 class Transport(Protocol):
     def verify(self, account: SmtpAccount) -> None: ...
 
-    def send(self, account: SmtpAccount, message: EmailMessage) -> None: ...
+    def send(self, account: SmtpAccount, message: EmailMessage) -> str | None:
+        """Returns the Message-ID the server gave the email, if it replaced ours."""
+        ...
 
 
 def _resolve(host: str) -> list[str]:
@@ -306,8 +321,17 @@ class SmtpTransport:
             else:
                 server = smtplib.SMTP(account.host, account.port, timeout=SMTP_TIMEOUT_SECONDS)
                 server.starttls(context=context)
-            server.login(account.username, account.password)
+            if account.token_source is not None:
+                self._token_login(server, account)
+            else:
+                server.login(account.username, account.password)
+        except TokenUnavailable as exc:
+            raise NotSent(f"{exc} Connect the mailbox again in Settings.", mailbox_problem=True) from exc
         except smtplib.SMTPAuthenticationError as exc:
+            if account.token_source is not None:
+                raise NotSent(
+                    "The mail server rejected the sign-in. Connect the mailbox again in Settings.", mailbox_problem=True
+                ) from exc
             raise NotSent(
                 "The mail server rejected the sign-in. Check the address and app password.", mailbox_problem=True
             ) from exc
@@ -321,6 +345,18 @@ class SmtpTransport:
             ) from exc
         return server
 
+    @staticmethod
+    def _token_login(server: smtplib.SMTP, account: SmtpAccount) -> None:
+        token = account.token_source()
+        server.ehlo_or_helo_if_needed()
+        encoded = base64.b64encode(xoauth2(account.username, token).encode()).decode()
+        code, response = server.docmd("AUTH", f"XOAUTH2 {encoded}")
+        if code == 334:
+            # The server is explaining a refusal; an empty line ends the exchange.
+            code, response = server.docmd("")
+        if code != 235:
+            raise smtplib.SMTPAuthenticationError(code, response)
+
     def verify(self, account: SmtpAccount) -> None:
         server = self._connect(account)
         try:
@@ -328,8 +364,17 @@ class SmtpTransport:
         except (smtplib.SMTPException, OSError):
             pass
 
-    def send(self, account: SmtpAccount, message: EmailMessage) -> None:
+    def send(self, account: SmtpAccount, message: EmailMessage) -> str | None:
         server = self._connect(account)
+        final_answer: list[bytes] = []
+        send_data = server.data
+
+        def data(payload):
+            code, response = send_data(payload)
+            final_answer.append(response)
+            return code, response
+
+        server.data = data  # only to keep the server's last answer
         try:
             server.send_message(message)
         except smtplib.SMTPRecipientsRefused as exc:
@@ -344,3 +389,14 @@ class SmtpTransport:
             server.quit()
         except (smtplib.SMTPException, OSError):
             pass  # the email was already accepted
+        if account.server_assigns_id and final_answer:
+            return assigned_message_id(final_answer[-1])
+        return None
+
+
+def assigned_message_id(final_answer: bytes) -> str | None:
+    """Outlook answers an accepted email with e.g.
+    `2.0.0 OK <ABC@XYZ.prod.outlook.com> [Hostname=...]`: the Message-ID it
+    gave the email in place of ours."""
+    match = re.search(r"<[^<>\s@]+@[^<>\s@]+>", final_answer.decode("utf-8", errors="replace"))
+    return match.group(0) if match else None

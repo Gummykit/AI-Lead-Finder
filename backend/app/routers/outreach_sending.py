@@ -22,6 +22,8 @@ from app.deps import get_current_user
 from app.models.lead import Lead
 from app.models.outreach import Mailbox, OutreachMessage, OutreachSequence, SenderProfile, Suppression
 from app.models.user import User
+from app.outreach import microsoft
+from app.outreach.accounts import smtp_account
 from app.outreach.inbox import IMAP_PORT, ImapAccount, ImapReader, InboxReader, InboxUnavailable, default_imap_host, imap_host_problem
 from app.outreach.pipeline import DraftMessage, blocking_problems, code_checks, render_footer
 from app.outreach.sending import (
@@ -359,7 +361,7 @@ def send_test_copy(
 
 def _mailbox_out(mailbox: Mailbox | None) -> MailboxOut:
     if mailbox is None:
-        return MailboxOut(connected=False)
+        return MailboxOut(connected=False, microsoft_available=microsoft.configured())
     return MailboxOut(
         connected=decrypt_password(mailbox.password_encrypted) is not None,
         email=mailbox.email,
@@ -374,15 +376,17 @@ def _mailbox_out(mailbox: Mailbox | None) -> MailboxOut:
         imap_host=mailbox.imap_host or "",
         replies_checked_at=mailbox.replies_checked_at,
         reply_check_error=mailbox.reply_check_error,
+        provider=mailbox.provider,
+        microsoft_available=microsoft.configured(),
     )
 
 
 def _account(db: Session, user: User) -> tuple[Mailbox, SmtpAccount]:
     mailbox = db.get(Mailbox, user.id)
-    password = decrypt_password(mailbox.password_encrypted) if mailbox else None
-    if mailbox is None or password is None:
+    account = smtp_account(db, mailbox)
+    if mailbox is None or account is None:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Connect a mailbox in Settings first.")
-    return mailbox, SmtpAccount(host=mailbox.smtp_host, port=mailbox.smtp_port, username=mailbox.smtp_username, password=password)
+    return mailbox, account
 
 
 def _deliver_to_self(transport: Transport, mailbox: Mailbox, account: SmtpAccount, name: str, subject: str, text: str) -> None:
@@ -427,7 +431,24 @@ def put_mailbox(
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=f"Inbox server: {problem}")
 
     mailbox = db.get(Mailbox, current_user.id)
-    password = payload.password.strip() or (decrypt_password(mailbox.password_encrypted) if mailbox else None)
+    if mailbox is not None and mailbox.provider == "microsoft" and not payload.password.strip() and email == mailbox.email:
+        # Signed in with Microsoft: there is no password to check again, so
+        # only the preferences change.
+        mailbox.daily_limit = payload.daily_limit
+        mailbox.timezone = payload.timezone
+        mailbox.paused = payload.paused
+        mailbox.updated_at = datetime.now(timezone.utc)
+        db.commit()
+        return _mailbox_out(mailbox)
+    if host in (microsoft.SMTP_HOST, "smtp.office365.com"):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Outlook mailboxes no longer accept an app password. Use “Connect with Microsoft” instead.",
+        )
+    was_microsoft = mailbox is not None and mailbox.provider == "microsoft"
+    password = payload.password.strip() or (
+        decrypt_password(mailbox.password_encrypted) if mailbox and not was_microsoft else None
+    )
     if not password:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Enter the app password for this mailbox.")
     try:
@@ -462,6 +483,8 @@ def put_mailbox(
     mailbox.updated_at = now
     mailbox.imap_host = imap_host
     mailbox.imap_port = IMAP_PORT
+    mailbox.provider = "smtp"
+    microsoft.forget(str(current_user.id))
     mailbox.reply_check_error = None
     db.commit()
     return _mailbox_out(mailbox)
@@ -504,6 +527,7 @@ def delete_mailbox(db: Session = Depends(sync_db), current_user: User = Depends(
     if mailbox is not None:
         db.delete(mailbox)
         db.commit()
+    microsoft.forget(str(current_user.id))
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 

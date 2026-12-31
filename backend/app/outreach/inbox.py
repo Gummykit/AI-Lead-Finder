@@ -23,7 +23,7 @@ from typing import Callable, Protocol
 
 from bs4 import BeautifulSoup
 
-from app.outreach.sending import _resolve, public_host_problem
+from app.outreach.sending import TokenUnavailable, _resolve, public_host_problem, xoauth2
 
 IMAP_PORT = 993
 IMAP_TIMEOUT_SECONDS = 20
@@ -78,6 +78,8 @@ class ImapAccount:
     port: int
     username: str
     password: str
+    # Set for a mailbox that signs in with a token instead of a password.
+    token_source: Callable[[], str] | None = None
 
 
 @dataclass
@@ -370,9 +372,21 @@ class ImapReader:
         except (imaplib.IMAP4.error, OSError) as exc:
             raise InboxUnavailable(f"Could not connect to the inbox server ({type(exc).__name__}).") from exc
         try:
-            connection.login(account.username, account.password)
+            if account.token_source is not None:
+                answers = [xoauth2(account.username, account.token_source()).encode(), b""]
+                # Asked a second time only when the server is refusing.
+                connection.authenticate("XOAUTH2", lambda _challenge: answers.pop(0) if answers else b"")
+            else:
+                connection.login(account.username, account.password)
+        except TokenUnavailable as exc:
+            _quiet_logout(connection)
+            raise InboxUnavailable(f"{exc} Connect the mailbox again in Settings.") from exc
         except imaplib.IMAP4.error as exc:
             _quiet_logout(connection)
+            if account.token_source is not None:
+                raise InboxUnavailable(
+                    "The mail server rejected the sign-in for reading the inbox. Connect the mailbox again in Settings."
+                ) from exc
             raise InboxUnavailable(
                 "The mail server rejected the sign-in for reading the inbox. Check that IMAP access is allowed for this account."
             ) from exc

@@ -18,12 +18,12 @@ from app.llm.client import LLMError, llm_configured
 from app.models.lead import Lead
 from app.models.outreach import Mailbox, OutreachReply, OutreachSequence, SenderProfile
 from app.models.user import User
+from app.outreach.accounts import smtp_account
 from app.outreach.inbox import InboxReader
 from app.outreach.pipeline import PLACEHOLDER_RE
 from app.outreach.sending import (
     SENDING_STALE_AFTER,
     NotSent,
-    SmtpAccount,
     Transport,
     Unclear,
     build_email,
@@ -235,14 +235,9 @@ def send_answer(
         text=text,
         thread=[f"<{reply.message_key}>"] if not reply.message_key.startswith("sha256:") else None,
     )
-    account = SmtpAccount(
-        host=mailbox.smtp_host,
-        port=mailbox.smtp_port,
-        username=mailbox.smtp_username,
-        password=decrypt_password(mailbox.password_encrypted) or "",
-    )
+    account = smtp_account(db, mailbox)
     try:
-        transport.send(account, email)
+        assigned_id = transport.send(account, email)
     except NotSent as exc:
         # Definitely not sent: the text stays, ready to try again.
         reply.answer_status = "failed"
@@ -266,7 +261,7 @@ def send_answer(
     reply.answer_status = "sent"
     reply.answer_sent_at = sent_at
     reply.answer_sent_text = text
-    reply.answer_message_id = email["Message-ID"]
+    reply.answer_message_id = assigned_id or email["Message-ID"]
     reply.handled_at = reply.handled_at or sent_at
     mailbox.last_error = None
     db.commit()

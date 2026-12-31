@@ -23,9 +23,9 @@ from app.llm.client import LLMError, get_llm
 from app.models.crm import CrmLeadState, CrmStatusHistory
 from app.models.lead import Lead
 from app.models.outreach import Mailbox, OutreachMessage, OutreachReply, OutreachSequence, SenderProfile, Suppression
+from app.outreach.accounts import imap_account
 from app.outreach.inbox import (
     REPLY_TEXT_LIMIT,
-    ImapAccount,
     ImapReader,
     InboundHeader,
     InboxReader,
@@ -223,7 +223,7 @@ def check_replies_for_owner(
     seen = set(db.execute(select(OutreachReply.message_key).where(OutreachReply.owner_id == owner_id)).scalars())
     known = suppression_set(db, owner_id)
     since = max((mailbox.replies_checked_at or earliest) - OVERLAP, earliest - OVERLAP, now - LOOK_BACK_LIMIT)
-    account = ImapAccount(host=mailbox.imap_host, port=mailbox.imap_port, username=mailbox.smtp_username, password=password)
+    account = imap_account(db, mailbox)
     own_address = mailbox.email.lower()
 
     new_humans: list[tuple[OutreachReply, OutreachSequence]] = []

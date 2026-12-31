@@ -57,6 +57,9 @@ class Mailbox(Base):
     last_error: Mapped[str | None] = mapped_column(Text)
     verified_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    # smtp = signs in with the stored app password; microsoft = signs in
+    # with Microsoft, and password_encrypted holds the refresh token instead.
+    provider: Mapped[str] = mapped_column(String, nullable=False, server_default="smtp")
     # Where replies are read from (IMAP, same sign-in). Without it replies
     # can't be seen, so follow-ups are not sent.
     imap_host: Mapped[str | None] = mapped_column(String)

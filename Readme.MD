@@ -94,6 +94,29 @@ Rules checked in code immediately before every send (`backend/app/outreach/sendi
 Every email carries the sender's postal address, a reply-to-opt-out line and an unsubscribe
 link (`/u/<token>` on the backend, which asks for confirmation before acting).
 
+### Outlook mailboxes
+
+Microsoft no longer accepts a password or app password for sending or reading mail, so an
+Outlook, Hotmail or Live mailbox is connected with "Connect with Microsoft" in Settings. The
+user signs in at Microsoft and allows this app to send mail and read mail; the app stores the
+resulting refresh token encrypted, in place of a password, and uses it to sign in to the same
+SMTP and IMAP servers with a short-lived token (`backend/app/outreach/microsoft.py`).
+
+This needs a one-time app registration, which is free:
+
+1. In the [Azure portal](https://portal.azure.com), open **App registrations** → **New
+   registration**. Supported account types: **Personal Microsoft accounts only**.
+2. Redirect URI: platform **Web**, address `<backend address>/oauth/microsoft/callback`
+   (for local use, `http://localhost:8000/oauth/microsoft/callback`).
+3. Copy the **Application (client) ID** into `MICROSOFT_CLIENT_ID`.
+4. Under **Certificates & secrets**, create a client secret and copy its **Value** into
+   `MICROSOFT_CLIENT_SECRET`. It expires (two years at most); create a new one before then.
+
+`MICROSOFT_TENANT` stays `consumers` for a personal-accounts registration. Locally,
+`PUBLIC_API_URL=http://localhost:8000` must also be set. Outlook's servers replace an email's
+Message-ID with their own; the app records the one they report so follow-ups still land in the
+same conversation.
+
 ### Follow-ups and replies
 
 Replies are read over IMAP (port 993) with the same app password, from the inbox server saved
