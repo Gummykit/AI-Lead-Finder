@@ -90,7 +90,7 @@ def test_no_website_or_no_email_never_reaches_the_model():
     assert (result.status, result.contact, llm.asked) == ("no_contact", None, [])
 
     result = prepare(LEAD, SENDER, site(emails=()), llm)
-    assert result.status == "no_contact" and "No email address is published" in result.reason
+    assert result.status == "no_contact" and "No email address could be found" in result.reason
     assert llm.asked == []
 
 
@@ -171,3 +171,17 @@ def test_footer_carries_identity_address_and_opt_out():
     footer = render_footer(SENDER)
     assert "Sam Lee" in footer and "Ssaye, PO Box 1, Charlotte NC 28202" in footer and "no thanks" in footer
     assert render_footer(SenderFacts("Sam", "Ssaye", "o", "c", "addr", signature="Cheers,\nSam")).startswith("Cheers,\nSam")
+
+
+def test_an_address_found_earlier_is_used_when_the_site_lists_none():
+    known = FoundEmail("orders@bakery.com", "https://directory.example/corner-bakery", "shared", True)
+    llm = FakeLLM(ResearchOut=[GOOD_RESEARCH], DraftOut=[GOOD_DRAFT], CheckOut=[CheckOut(problems=[])])
+    result = prepare(LEAD, SENDER, FakeReader(SiteReadResult(PAGES, [])), llm, known_contacts=[known])
+    assert result.status == "ready" and result.contact == known
+
+
+def test_an_address_on_the_site_wins_over_one_found_earlier():
+    known = FoundEmail("orders@bakery.com", "https://directory.example/corner-bakery", "shared", True)
+    llm = FakeLLM(ResearchOut=[GOOD_RESEARCH], DraftOut=[GOOD_DRAFT], CheckOut=[CheckOut(problems=[])])
+    result = prepare(LEAD, SENDER, FakeReader(SiteReadResult(PAGES, [CONTACT])), llm, known_contacts=[known])
+    assert result.contact == CONTACT and result.other_contacts == []

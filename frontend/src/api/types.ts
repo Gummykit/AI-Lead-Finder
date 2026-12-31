@@ -63,6 +63,8 @@ export interface MissionRun {
     after_dedup?: number;
     qualified?: number;
     sources_used?: string[];
+    /** The background lookup of contact emails that follows a search. */
+    contact_search?: { state: "running" | "done"; started_at: string; total: number; found: number };
   };
 }
 
@@ -70,6 +72,7 @@ export interface LeadContact {
   website: string | null;
   email: string | null;
   phone: string | null;
+  email_search?: "searching" | "found" | "none" | null;
 }
 
 export interface LeadSummary {

@@ -9,6 +9,8 @@ class LeadContact(BaseModel):
     website: str | None
     email: str | None
     phone: str | None
+    # searching | found | none, or null when no search has been made.
+    email_search: str | None = None
 
 
 class LeadSummary(BaseModel):
@@ -91,6 +93,7 @@ class LeadDetailOut(BaseModel):
     website: str | None
     business_email: str | None
     business_phone: str | None
+    contact_search: str | None = None
     relationship_type: str | None
     recommended_action: str | None
     qualification_status: str

@@ -24,8 +24,9 @@ class SenderProfile(Base):
 
 
 class Contact(Base):
-    """An email address published on a lead's own website, with the page it
-    was found on. Never guessed or generated."""
+    """An email address an organization has published, with the page it was
+    found on: its own website, or a web search result showing an address on
+    the organization's own domain. Never guessed or generated."""
 
     __tablename__ = "contacts"
     __table_args__ = (UniqueConstraint("lead_id", "email", name="uq_contacts_lead_email"),)

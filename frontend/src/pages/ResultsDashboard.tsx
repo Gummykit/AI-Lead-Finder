@@ -1,11 +1,11 @@
-import { useQuery } from "@tanstack/react-query";
-import { useMemo, useState } from "react";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useEffect, useMemo, useState } from "react";
 import { useNavigate, useParams } from "react-router-dom";
 import { api } from "../api/client";
-import type { LeadSummary, Mission } from "../api/types";
+import type { LeadSummary, Mission, MissionRun } from "../api/types";
 import { StarRating } from "../components/StarRating";
 import { TopNav } from "../components/TopNav";
-import { isTerminalStatus, useMissionRun } from "../hooks/useMissionRun";
+import { isFindingContacts, isTerminalStatus, useMissionRun } from "../hooks/useMissionRun";
 import { downloadCsv, toCsv } from "../lib/csv";
 import { actionFor, scoreColor } from "../lib/scoring";
 
@@ -62,7 +62,9 @@ export function ResultsDashboard() {
   const [activeFilters, setActiveFilters] = useState<Set<FilterKey>>(new Set(["min65"]));
   const [searchQuery, setSearchQuery] = useState("");
 
+  const queryClient = useQueryClient();
   const { data: run } = useMissionRun(missionRunId);
+  const findingContacts = isFindingContacts(run);
 
   const { data: mission } = useQuery({
     queryKey: ["mission", run?.mission_id],
@@ -74,6 +76,18 @@ export function ResultsDashboard() {
     queryKey: ["mission-run-leads", missionRunId],
     queryFn: () => api.get<LeadSummary[]>(`/mission-runs/${missionRunId}/leads`),
     enabled: isTerminalStatus(run?.status) && run?.status === "completed",
+    // Addresses arrive one by one while the lookup runs.
+    refetchInterval: findingContacts ? 4000 : false,
+  });
+
+  // One last load when the lookup finishes, so the final addresses show.
+  useEffect(() => {
+    if (!findingContacts) queryClient.invalidateQueries({ queryKey: ["mission-run-leads", missionRunId] });
+  }, [findingContacts, missionRunId, queryClient]);
+
+  const findContacts = useMutation({
+    mutationFn: () => api.post<MissionRun>(`/mission-runs/${missionRunId}/find-contacts`),
+    onSettled: () => queryClient.invalidateQueries({ queryKey: ["mission-run", missionRunId] }),
   });
 
   const toggleFilter = (key: FilterKey) => {
@@ -102,6 +116,11 @@ export function ResultsDashboard() {
 
   const isProcessing = run && !isTerminalStatus(run.status);
   const isFailed = run?.status === "failed";
+
+  const realLeads = leads?.filter((l) => !l.is_mock) ?? [];
+  const withEmail = realLeads.filter((l) => l.contact.email).length;
+  const contactInfo = run?.stats.contact_search;
+  const canFindContacts = !findingContacts && !findContacts.isPending && realLeads.length > withEmail;
 
   const savedCount = leads?.filter((l) => l.crm_status).length ?? 0;
   const highPriorityCount = leads?.filter((l) => (l.score ?? 0) >= 90).length ?? 0;
@@ -315,6 +334,36 @@ export function ResultsDashboard() {
             </button>
           </div>
 
+          {realLeads.length > 0 && (
+            <div
+              className="page pad"
+              role="status"
+              style={{ padding: "12px 28px 0 28px", display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap", fontSize: 12.5, color: "var(--text-soft)" }}
+            >
+              {findingContacts && (
+                <div
+                  aria-hidden
+                  style={{ width: 12, height: 12, border: "2px solid var(--border)", borderTopColor: "var(--accent)", borderRadius: "50%", animation: "spin 0.8s linear infinite" }}
+                />
+              )}
+              <span>
+                {findingContacts
+                  ? `Looking up contact emails… ${contactInfo?.found ?? 0} found so far`
+                  : `Contact email found for ${withEmail} of ${realLeads.length} organizations`}
+              </span>
+              {canFindContacts && (
+                <button
+                  type="button"
+                  onClick={() => findContacts.mutate()}
+                  style={{ padding: "4px 10px", border: "1px solid var(--border-strong)", borderRadius: 6, background: "var(--surface)", fontSize: 12, fontWeight: 700, color: "var(--text-soft)", cursor: "pointer" }}
+                >
+                  {contactInfo ? "Look again" : "Find emails"}
+                </button>
+              )}
+              {findContacts.isError && <span style={{ color: "var(--danger)" }}>The lookup could not be started. Try again.</span>}
+            </div>
+          )}
+
           <div className="page pad" style={{ padding: "14px 28px 40px 28px" }}>
             <div className="table-scroll" style={{ background: "var(--surface)", border: "1px solid var(--border)", borderRadius: 12, boxShadow: "var(--shadow-sm)" }}>
             <div className="table-inner">
@@ -368,7 +417,14 @@ export function ResultsDashboard() {
                           : undefined
                       }
                     >
-                      {lead.contact.email ?? (lead.contact.website ? prettyUrl(lead.contact.website) : "—")}
+                      {lead.contact.email ??
+                        (lead.contact.email_search === "searching" && findingContacts ? (
+                          <span style={{ color: "var(--text-faint)", fontWeight: 500 }}>Looking for email…</span>
+                        ) : lead.contact.website ? (
+                          prettyUrl(lead.contact.website)
+                        ) : (
+                          "—"
+                        ))}
                     </div>
                     <div className="mono" style={{ fontSize: 13, color: "var(--text-soft)" }}>
                       {lead.distance_miles != null ? `${lead.distance_miles} mi` : "—"}

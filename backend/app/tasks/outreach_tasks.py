@@ -19,7 +19,7 @@ from app.models.mission import Mission, MissionRun
 from app.models.outreach import Contact, OutreachMessage, OutreachSequence, SenderProfile
 from app.models.research import ResearchNote
 from app.outreach.pipeline import LeadFacts, PrepareResult, SenderFacts, prepare
-from app.outreach.web import SiteReader, bare_host, is_platform_host, normalize_url
+from app.outreach.web import FoundEmail, SiteReader, bare_host, is_platform_host, normalize_url
 
 logger = logging.getLogger(__name__)
 
@@ -92,11 +92,23 @@ def _duplicate_reason(db, other: OutreachSequence) -> str:
     return f"Outreach for this organization already exists under “{name}”."
 
 
+def _known_contacts(db, lead: Lead) -> list[FoundEmail]:
+    """Addresses the contact search already found for this lead, used when
+    the website itself lists none."""
+    rows = db.execute(
+        select(Contact).where(Contact.lead_id == lead.id).order_by(Contact.is_primary.desc(), Contact.created_at)
+    ).scalars().all()
+    return [FoundEmail(email=c.email, source_url=c.source_url, kind=c.kind, on_domain=True) for c in rows]
+
+
 def _store(db, sequence: OutreachSequence, lead: Lead, result: PrepareResult) -> None:
-    db.execute(delete(Contact).where(Contact.lead_id == lead.id))
     db.execute(delete(OutreachMessage).where(OutreachMessage.sequence_id == sequence.id))
 
     found = ([result.contact] if result.contact else []) + result.other_contacts
+    if found:
+        # Only replaced when this run found addresses: a site that could not
+        # be read today must not wipe out what was found before.
+        db.execute(delete(Contact).where(Contact.lead_id == lead.id))
     for index, item in enumerate(found):
         db.add(Contact(lead_id=lead.id, email=item.email, kind=item.kind, source_url=item.source_url, is_primary=index == 0))
     if result.contact:
@@ -164,6 +176,7 @@ def _prepare_one(db, sequence_id: str, reader: SiteReader, llm: LLMClient) -> No
         sender_facts(profile),
         reader,
         llm,
+        known_contacts=_known_contacts(db, lead),
     )
     sequence.llm_calls = llm.calls - calls_before
 

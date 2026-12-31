@@ -16,6 +16,7 @@ from app.schemas.mission import (
     MissionOut,
     MissionRunOut,
 )
+from app.tasks.contact_tasks import find_contacts_for_run, is_running
 from app.tasks.mission_run_tasks import run_mission
 
 router = APIRouter(tags=["missions"])
@@ -47,6 +48,9 @@ async def create_mission(
     await db.refresh(run)
 
     background_tasks.add_task(run_mission, str(run.id))
+    # Runs after the search above has finished: looks up a contact email
+    # for each organization it found.
+    background_tasks.add_task(find_contacts_for_run, str(run.id))
 
     return MissionCreateResponse(mission=MissionOut.model_validate(mission), mission_run_id=run.id)
 
@@ -68,6 +72,9 @@ async def rerun_mission(
     await db.refresh(run)
 
     background_tasks.add_task(run_mission, str(run.id))
+    # Runs after the search above has finished: looks up a contact email
+    # for each organization it found.
+    background_tasks.add_task(find_contacts_for_run, str(run.id))
 
     return MissionCreateResponse(mission=MissionOut.model_validate(mission), mission_run_id=run.id)
 
@@ -138,4 +145,25 @@ async def get_mission_run(
     mission = await db.get(Mission, run.mission_id)
     if not mission or mission.owner_id != current_user.id:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Mission run not found")
+    return MissionRunOut.model_validate(run)
+
+
+@router.post("/mission-runs/{run_id}/find-contacts", response_model=MissionRunOut, status_code=status.HTTP_202_ACCEPTED)
+async def find_run_contacts(
+    run_id: uuid.UUID,
+    background_tasks: BackgroundTasks,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Looks again for contact emails for the organizations in a finished
+    search that still have none."""
+    run = await db.get(MissionRun, run_id)
+    mission = await db.get(Mission, run.mission_id) if run else None
+    if not run or not mission or mission.owner_id != current_user.id:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Mission run not found")
+    if run.status != "completed":
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="This search has not finished.")
+    if is_running(run.stats):
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Contact emails are already being looked up.")
+    background_tasks.add_task(find_contacts_for_run, str(run.id))
     return MissionRunOut.model_validate(run)

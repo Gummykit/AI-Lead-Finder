@@ -12,9 +12,17 @@ export function useMissionRun(runId: string | undefined) {
     refetchInterval: (query) => {
       const data = query.state.data as MissionRun | undefined;
       if (!data || !TERMINAL_STATUSES.has(data.status)) return 2000;
-      return false;
+      return isFindingContacts(data) ? 4000 : false;
     },
   });
+}
+
+/** True while contact emails are being looked up after a search. A lookup
+ *  that has claimed to be running for 20 minutes was cut off, not slow. */
+export function isFindingContacts(run: MissionRun | undefined): boolean {
+  const info = run?.stats.contact_search;
+  if (!info || info.state !== "running") return false;
+  return Date.now() - new Date(info.started_at).getTime() < 20 * 60 * 1000;
 }
 
 export function isTerminalStatus(status: string | undefined): boolean {

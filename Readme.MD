@@ -19,6 +19,12 @@ design.
     triggered by `TAVILY_API_KEY`. Real web search results (real event names, URLs,
     descriptions). Tavily doesn't return coordinates/phone/email, so those stay `null` rather
     than fabricated.
+  - **Contact emails** → looked up separately, in the background, once a search has finished
+    (`backend/app/tasks/contact_tasks.py`). Each real, qualified organization's own website is
+    read for published addresses; if it lists none and `TAVILY_API_KEY` is set, one web search
+    is made for that organization (at most 40 per search run) and only addresses on the
+    organization's own domain are kept. Every address is stored with the page it was found on.
+    Nothing is guessed, and organizations without a website of their own get no address.
   - If a live search call fails, that search is skipped and counted in the run's
     `failed_searches` stat; if every search fails, the run fails. Mock results are never mixed
     into a live run. Without the relevant key configured, that lead type stays fully mocked,

@@ -94,7 +94,9 @@ async def list_run_leads(
                 description=lead.description,
                 score=total_score,
                 score_reasons=reasons[:3],
-                contact=LeadContact(website=lead.website, email=lead.business_email, phone=lead.business_phone),
+                contact=LeadContact(
+                    website=lead.website, email=lead.business_email, phone=lead.business_phone, email_search=lead.contact_search
+                ),
                 sources=sources,
                 recommended_action=lead.recommended_action,
                 crm_status=await _crm_status(db, lead.id),
@@ -134,6 +136,7 @@ async def get_lead(
         distance_miles=float(lead.distance_miles) if lead.distance_miles is not None else None,
         website=lead.website,
         business_email=lead.business_email,
+        contact_search=lead.contact_search,
         business_phone=lead.business_phone,
         relationship_type=lead.relationship_type,
         recommended_action=lead.recommended_action,

@@ -349,6 +349,10 @@ def _rank(found: FoundEmail) -> tuple[int, int]:
     return group, role
 
 
+def rank_emails(found: list[FoundEmail]) -> list[FoundEmail]:
+    return sorted(found, key=_rank)
+
+
 def collect_emails(pages: list[Page], site_host: str) -> list[FoundEmail]:
     by_email: dict[str, FoundEmail] = {}
     for page in pages:
@@ -359,4 +363,4 @@ def collect_emails(pages: list[Page], site_host: str) -> list[FoundEmail]:
             if found is not None:
                 found.source_url = page.url
                 by_email[email] = found
-    return sorted(by_email.values(), key=_rank)
+    return rank_emails(list(by_email.values()))

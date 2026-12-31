@@ -32,6 +32,9 @@ class Lead(Base):
     website: Mapped[str | None] = mapped_column(String)
     business_email: Mapped[str | None] = mapped_column(String)
     business_phone: Mapped[str | None] = mapped_column(String)
+    # The background search for a contact email: None (not searched),
+    # searching, found, or none (searched, nothing published).
+    contact_search: Mapped[str | None] = mapped_column(String)
     rating: Mapped[float | None] = mapped_column(Numeric)
     rating_count: Mapped[int | None] = mapped_column()
     relationship_type: Mapped[str | None] = mapped_column(String)

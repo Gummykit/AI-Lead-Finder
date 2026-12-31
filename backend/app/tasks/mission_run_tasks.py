@@ -198,9 +198,18 @@ def run_mission(mission_run_id: str) -> None:
             "sources_used": sorted(actual_sources),
             "failed_searches": failed_searches,
         }
-        run.status = "completed"
         from datetime import datetime, timezone
 
+        if any(lead.id in real_lead_ids for lead in qualified_leads):
+            # The contact lookup starts right after this job. Announced here
+            # so the results page keeps watching from the moment it opens.
+            run.stats["contact_search"] = {
+                "state": "running",
+                "started_at": datetime.now(timezone.utc).isoformat(),
+                "total": 0,
+                "found": 0,
+            }
+        run.status = "completed"
         run.completed_at = datetime.now(timezone.utc)
         db.commit()
 

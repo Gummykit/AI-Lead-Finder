@@ -339,18 +339,27 @@ def _rewrite_prompt(base_prompt: str, messages: list[DraftMessage], problems: li
 # --- Orchestration ----------------------------------------------------------
 
 
-def prepare(lead: LeadFacts, sender: SenderFacts, reader: Reader, llm: JsonModel) -> PrepareResult:
+def prepare(
+    lead: LeadFacts,
+    sender: SenderFacts,
+    reader: Reader,
+    llm: JsonModel,
+    known_contacts: list[FoundEmail] | None = None,
+) -> PrepareResult:
     site = reader.read(lead.website)
     pages_read = [page.url for page in site.pages]
     if site.problem:
         return PrepareResult(status="no_contact", reason=site.problem, pages_read=pages_read)
-    if not site.emails:
+    # Addresses found earlier by the contact search stand in when the pages
+    # read just now list none.
+    emails = site.emails or list(known_contacts or [])
+    if not emails:
         return PrepareResult(
             status="no_contact",
-            reason="No email address is published on the website. Try calling or using their contact form.",
+            reason="No email address could be found for this organization. Try calling or using their contact form.",
             pages_read=pages_read,
         )
-    contact, others = site.emails[0], site.emails[1:]
+    contact, others = emails[0], emails[1:]
     base = dict(contact=contact, other_contacts=others, pages_read=pages_read)
 
     try:
